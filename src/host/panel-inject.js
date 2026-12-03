@@ -643,6 +643,8 @@
   var domObserver = null;
   var themeObserver = null;
   var housekeepTimer = 0;
+  var pillRecoveryPending = false;
+  var pillRecoveryBusy = false;
 
   function clamp(v, lo, hi) {
     return Math.min(hi, Math.max(lo, v));
@@ -1433,6 +1435,7 @@
     '#' + PILL_ID + '{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;margin-left:6px;border-radius:999px;' +
     'border:1px solid var(--prism-border-popover, rgba(148,163,184,.24));background:rgba(128,138,158,.10);color:var(--foreground,inherit);' +
     'font-family:inherit;font-size:11px;font-weight:500;line-height:1;cursor:pointer;user-select:none;white-space:nowrap;' +
+    'flex:0 0 auto;flex-shrink:0;min-width:0;box-sizing:border-box;' +
     'transition:background .14s ease,border-color .14s ease,opacity .14s ease;-webkit-app-region:no-drag;}\n' +
     '#' + PILL_ID + ':hover{background:rgba(102,157,246,.16);border-color:rgba(102,157,246,.48);}\n' +
     '#' + PILL_ID + ' i{width:6px;height:6px;border-radius:50%;background:var(--prism-accent,#669DF6);flex-shrink:0;box-sizing:border-box;transition:background .14s ease,border-color .14s ease;}\n' +
@@ -2247,12 +2250,8 @@
       pStyle.textContent = PILL_CSS;
     }
 
-    var hostSlot =
-      doc.querySelector('.agy-composer-footer') ||
-      doc.querySelector('[data-testid="agent-input-box"] footer') ||
-      doc.querySelector('.composer-bar') ||
-      doc.querySelector('.monaco-workbench .part.statusbar .right-items') ||
-      doc.querySelector('.monaco-workbench .part.statusbar');
+    // Shared slot resolver — single source of truth with the recovery probe.
+    var hostSlot = resolvePillHostSlot();
 
     if (!hostSlot) {
       if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
@@ -3811,6 +3810,59 @@
     return status();
   }
 
+  // Single source of truth for the composer/footer slot the pill belongs in.
+  function resolvePillHostSlot() {
+    return (
+      doc.querySelector('.agy-composer-footer') ||
+      doc.querySelector('[data-testid="agent-input-box"] footer') ||
+      doc.querySelector('.composer-bar') ||
+      doc.querySelector('.monaco-workbench .part.statusbar .right-items') ||
+      doc.querySelector('.monaco-workbench .part.statusbar')
+    );
+  }
+
+  function wantPrismPill() {
+    var mode = String(cfgVal('triggerMode') || 'both');
+    return mode === 'pill' || mode === 'both';
+  }
+
+  // True only when the real pill is absent/disconnected, sits in a stale slot
+  // (a React footer remount), or lost its style block.
+  function isPillStale() {
+    if (!wantPrismPill()) return false;
+    if (!doc.getElementById(PILL_STYLE_ID)) return true;
+    var pill = doc.getElementById(PILL_ID);
+    if (!pill) return true;
+    if (!pill.isConnected) return true;
+    var slot = resolvePillHostSlot();
+    // No slot at all means the pill must not linger in a stale parent.
+    if (!slot) return true;
+    return pill.parentNode !== slot;
+  }
+
+  // Coalesced (one microtask per commit), loop-safe (never re-entered from the
+  // mutation it causes) pill recovery. No-op when the pill is healthy.
+  function schedulePillRecovery() {
+    if (destroyed || pillRecoveryPending || pillRecoveryBusy) return;
+    pillRecoveryPending = true;
+    var flush = function () {
+      pillRecoveryPending = false;
+      if (destroyed || pillRecoveryBusy) return;
+      if (!isPillStale()) return;
+      pillRecoveryBusy = true;
+      try {
+        // Restores PILL_CSS if the style node was dropped and re-mounts into the
+        // current slot; also re-derives orb fallback visibility.
+        positionTriggersAndSheet();
+      } catch (_) {
+      } finally {
+        pillRecoveryBusy = false;
+      }
+    };
+    if (typeof Promise === 'function') Promise.resolve().then(flush);
+    else setTimeout(flush, 0);
+  }
+
   function mount() {
     if (mounted || destroyed || !doc.body) return;
     clearLazyKeepAlive();
@@ -3830,10 +3882,15 @@
     if (W.MutationObserver) {
       domObserver = new MutationObserver(function () {
         if (destroyed) return;
+        // Root/style heal is the cheap common path — run it synchronously.
         if (!els.root.isConnected || !doc.getElementById(STYLE_ID)) heal();
+        // Pill recovery is coalesced to the next microtask: one React commit can
+        // emit dozens of records, and we only want a single probe per commit.
+        schedulePillRecovery();
       });
       try {
-        domObserver.observe(doc.body, { childList: true });
+        domObserver.observe(doc.body, { childList: true, subtree: true });
+        if (doc.head) domObserver.observe(doc.head, { childList: true });
       } catch (_) {}
 
       themeObserver = new MutationObserver(function () {
@@ -3890,6 +3947,8 @@
   function destroy() {
     if (destroyed) return { installed: false };
     destroyed = true;
+    pillRecoveryPending = false;
+    pillRecoveryBusy = false;
     clearLazyKeepAlive();
     clearThumbBlobCache();
     thumbIo = null;
