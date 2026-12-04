@@ -3830,7 +3830,7 @@
       var view = el.closest('[data-testid="conversation-view"]');
       if (view) {
         var pane = view.closest('[data-pane-id]');
-        if (!pane || !pane.hasAttribute('data-pane-unfocused')) return el;
+        if (!pane || !pane.hasAttribute('data-pane-unfocused')) return el.closest('.agy-composer-footer') || el;
         if (!unfocusedMain) unfocusedMain = el;
       } else if (el.closest('[data-testid="agent-input-box"]') && el.closest('[data-media-drop-scope]')) {
         if (!newComposer) newComposer = el;
@@ -3839,11 +3839,14 @@
       }
     }
 
-    return newComposer || fallback || unfocusedMain ||
+    var selected = newComposer || fallback || unfocusedMain;
+    if (selected) return selected.closest('.agy-composer-footer') || selected;
+    return (
       doc.querySelector('[data-testid="agent-input-box"] footer') ||
       doc.querySelector('.composer-bar') ||
       doc.querySelector('.monaco-workbench .part.statusbar .right-items') ||
-      doc.querySelector('.monaco-workbench .part.statusbar');
+      doc.querySelector('.monaco-workbench .part.statusbar')
+    );
   }
 
   function wantPrismPill() {
