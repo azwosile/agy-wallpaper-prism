@@ -3812,13 +3812,38 @@
 
   // Single source of truth for the composer/footer slot the pill belongs in.
   function resolvePillHostSlot() {
-    return (
-      doc.querySelector('.agy-composer-footer') ||
+    var candidates = doc.querySelectorAll('.agy-composer-footer > div:first-child');
+    var unfocusedMain = null;
+    var newComposer = null;
+    var fallback = null;
+    var nonMain = '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
+
+    for (var i = 0; i < candidates.length; i += 1) {
+      var el = candidates[i];
+      if (el.closest(nonMain)) continue;
+      if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true })) continue;
+      var rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0 ||
+          Math.min(rect.bottom, W.innerHeight) <= Math.max(rect.top, 0) ||
+          Math.min(rect.right, W.innerWidth) <= Math.max(rect.left, 0)) continue;
+
+      var view = el.closest('[data-testid="conversation-view"]');
+      if (view) {
+        var pane = view.closest('[data-pane-id]');
+        if (!pane || !pane.hasAttribute('data-pane-unfocused')) return el;
+        if (!unfocusedMain) unfocusedMain = el;
+      } else if (el.closest('[data-testid="agent-input-box"]') && el.closest('[data-media-drop-scope]')) {
+        if (!newComposer) newComposer = el;
+      } else if (!fallback) {
+        fallback = el;
+      }
+    }
+
+    return newComposer || fallback || unfocusedMain ||
       doc.querySelector('[data-testid="agent-input-box"] footer') ||
       doc.querySelector('.composer-bar') ||
       doc.querySelector('.monaco-workbench .part.statusbar .right-items') ||
-      doc.querySelector('.monaco-workbench .part.statusbar')
-    );
+      doc.querySelector('.monaco-workbench .part.statusbar');
   }
 
   function wantPrismPill() {
@@ -3879,6 +3904,9 @@
     listen(W, 'keydown', handleWindowKeyDown, true);
     listen(W, 'resize', positionTriggersAndSheet);
 
+    listen(doc, 'focusin', schedulePillRecovery, true);
+    listen(doc, 'pointerdown', schedulePillRecovery, true);
+
     if (W.MutationObserver) {
       domObserver = new MutationObserver(function () {
         if (destroyed) return;
@@ -3889,7 +3917,12 @@
         schedulePillRecovery();
       });
       try {
-        domObserver.observe(doc.body, { childList: true, subtree: true });
+        domObserver.observe(doc.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['data-pane-unfocused'],
+        });
         if (doc.head) domObserver.observe(doc.head, { childList: true });
       } catch (_) {}
 
