@@ -13691,6 +13691,19 @@ async function main() {
           if (urlStr.includes('plugin://teardown-p308/') && o?.method === 'HEAD') {
             return new Promise((resolve) => setTimeout(() => resolve({ ok: true, status: 200 }), 60));
           }
+          if (urlStr.includes('plugin://combo-hang-p308/') && o?.method === 'HEAD') {
+            return new Promise((_resolve, reject) => {
+              if (o?.signal) {
+                o.signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })), { once: true });
+              }
+            });
+          }
+          if (urlStr.includes('plugin://combo-ok-p308/') && o?.method === 'HEAD') {
+            return invokeServerInMemory(studio.server, {
+              method: 'HEAD',
+              url: new URL(urlStr).pathname,
+            }).then((r) => ({ ok: r.status >= 200 && r.status < 300, status: r.status }));
+          }
           if (urlStr.includes('/media/vid-next') && o?.method === 'HEAD') {
             releaseObservedBeforeHead = Boolean(vNodes[0] && vNodes[0]._src === '' && vNodes[0].loadCalled > 0);
             return new Promise((r) => setTimeout(() => r({ ok: true, status: 200 }), 25));
@@ -14277,6 +14290,165 @@ async function main() {
           1,
           'Expired deadPluginOrigins TTL should re-probe plugin:// origin and restore plugin:// mount',
         );
+
+        // 6d) Cross-PR #16 + #18 end-to-end integration: custom-shader multi-layer scene across BOTH
+        //     hanging plugin:// (HEAD timeout -> http://127.0.0.1 fallback) AND healthy plugin:// (HEAD 200 -> /media-proxy/)
+        const comboPreviewBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+        const comboFixedTs = new Date(Math.floor(Date.now() / 1000) * 1000);
+        const makeComboCustomShaderScene = (dirName, id) => {
+          const dir = path.join(SCRATCH_ROOT, dirName);
+          fs.mkdirSync(path.join(dir, 'materials'), { recursive: true });
+          fs.mkdirSync(path.join(dir, 'models'), { recursive: true });
+          const prevAbs = path.join(dir, 'preview.jpg');
+          fs.writeFileSync(prevAbs, comboPreviewBytes);
+          fs.writeFileSync(
+            path.join(dir, 'materials', 'base_bg.tex'),
+            buildTex({ format: 0, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: -1, payload: Buffer.alloc(64 * 64 * 4, 255) }),
+          );
+          fs.writeFileSync(
+            path.join(dir, 'materials', 'hud_frame.tex'),
+            buildTex({ format: 0, texW: 128, texH: 128, imgW: 128, imgH: 128, ver: 3, fif: -1, payload: Buffer.alloc(128 * 128 * 4, 0) }),
+          );
+          fs.writeFileSync(path.join(dir, 'models', 'base_bg.json'), JSON.stringify({ material: 'materials/base_bg.json' }));
+          fs.writeFileSync(path.join(dir, 'models', 'hud_frame.json'), JSON.stringify({ material: 'materials/hud_frame.json' }));
+          fs.writeFileSync(
+            path.join(dir, 'materials', 'base_bg.json'),
+            JSON.stringify({ passes: [{ shader: 'dragon_theme', textures: ['base_bg'] }] }),
+          );
+          fs.writeFileSync(
+            path.join(dir, 'materials', 'hud_frame.json'),
+            JSON.stringify({ passes: [{ shader: 'dragon_hud', textures: ['hud_frame'] }] }),
+          );
+          fs.writeFileSync(
+            path.join(dir, 'scene.json'),
+            JSON.stringify({
+              objects: [
+                { id: 1, name: 'BG', image: 'models/base_bg.json' },
+                { id: 2, name: 'HUD', image: 'models/hud_frame.json' },
+              ],
+            }),
+          );
+          fs.utimesSync(dir, comboFixedTs, comboFixedTs);
+          const reg = engine.mediaServer.registerEntry({
+            id,
+            title: `S308 Combo ${id}`,
+            kind: 'scene',
+            source: 'local',
+            sceneMode: 'live',
+            schemeColor: '#dae3f4',
+            _fs: {
+              projectDir: dir,
+              primaryAbs: null,
+              previewAbs: prevAbs,
+              slidesAbs: [],
+              sceneContainerAbs: dir,
+              hasSceneVideo: false,
+              hasSceneImage: true,
+              hasSceneAudio: false,
+              looseAudioAbs: null,
+              webEntryRel: '',
+            },
+          });
+          return { dir, reg };
+        };
+        const parseSceneLiveCfg = (html) => {
+          const m = /var cfg = (\{[^\n]+\});/.exec(String(html || ''));
+          assert.ok(m, 'scene-live HTML must embed inline var cfg payload');
+          assert.ok(String(html).includes('bgImg.onerror'), 'scene-live HTML must retain bgImg.onerror fallback');
+          return JSON.parse(m[1]);
+        };
+        const comboCfg = { ...(await engine.getConfig()), switchTransition: 'cut', layerScale: 100, parallaxEnabled: false };
+
+        // 6d-i) Hanging plugin:// -> HEAD timeout -> http://127.0.0.1 /scene-live/<id> -> ../scene-image/<id> 404 -> ../preview/<id> 200 -> 2nd /scene-image/<id> negative cache hit
+        const comboHang = makeComboCustomShaderScene('s308-combo-16-18-hang', 's308-combo-16-18-hang');
+        const comboHangPayload = buildClientSkinPayload(comboCfg, comboHang.reg, mediaOrigin, {
+          skinEnabled: true,
+          pluginOrigin: 'plugin://combo-hang-p308',
+        });
+        const comboHangHeadBefore = vmFetchUrls.filter((u) => u.includes('plugin://combo-hang-p308/')).length;
+        p308.applyPayload(comboHangPayload);
+        await sleep(420);
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://combo-hang-p308/')).length - comboHangHeadBefore,
+          1,
+          'Hanging plugin:// scene-live must emit 1 HEAD probe before falling back',
+        );
+        const comboHangIframes = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        assert.equal(comboHangIframes.length, 1);
+        assert.equal(
+          comboHangIframes[0]._src,
+          comboHang.reg.sceneLiveUrl,
+          'Hanging plugin:// scene-live must fall back to loopback http://127.0.0.1 /scene-live/<id>',
+        );
+        const hangLiveRes = await invokeServerInMemory(engine.mediaServer.server, {
+          method: 'GET',
+          url: new URL(comboHangIframes[0]._src).pathname,
+        });
+        assert.equal(hangLiveRes.status, 200);
+        const hangSceneCfg = parseSceneLiveCfg(hangLiveRes.text());
+        assert.equal(hangSceneCfg.sceneImageUrl, `../scene-image/${encodeURIComponent(comboHang.reg.token)}`);
+        assert.equal(hangSceneCfg.thumbUrl, `../preview/${encodeURIComponent(comboHang.reg.token)}`);
+        const hangImgUrl = new URL(hangSceneCfg.sceneImageUrl, comboHangIframes[0]._src);
+        const hangThumbUrl = new URL(hangSceneCfg.thumbUrl, comboHangIframes[0]._src);
+        assert.equal(hangImgUrl.origin, new URL(mediaOrigin).origin);
+        const hangImg1 = await invokeServerInMemory(engine.mediaServer.server, { method: 'GET', url: hangImgUrl.pathname });
+        assert.equal(hangImg1.status, 404, 'Fallback loopback ../scene-image/<id> must return 404 for custom-shader scene');
+        const hangPrev = await invokeServerInMemory(engine.mediaServer.server, { method: 'GET', url: hangThumbUrl.pathname });
+        assert.equal(hangPrev.status, 200, 'Fallback loopback ../preview/<id> must return 200');
+        assert.ok(hangPrev.body.equals(comboPreviewBytes), 'Fallback loopback ../preview/<id> body must match preview.jpg');
+        fs.writeFileSync(
+          path.join(comboHang.dir, 'materials', 'base_bg.json'),
+          JSON.stringify({ passes: [{ shader: 'genericimage2', textures: ['base_bg'] }] }),
+        );
+        fs.utimesSync(comboHang.dir, comboFixedTs, comboFixedTs);
+        const hangImg2 = await invokeServerInMemory(engine.mediaServer.server, { method: 'GET', url: hangImgUrl.pathname });
+        assert.equal(hangImg2.status, 404, 'Second loopback ../scene-image/<id> must hit negative cache cleanly');
+
+        // 6d-ii) Healthy plugin:// -> HEAD 200 -> plugin://.../media-proxy/scene-live/<id> -> ../scene-image/<id> 404 -> ../preview/<id> 200 -> 2nd negative cache hit
+        const comboOk = makeComboCustomShaderScene('s308-combo-16-18-ok', 's308-combo-16-18-ok');
+        const comboOkPayload = buildClientSkinPayload(comboCfg, comboOk.reg, mediaOrigin, {
+          skinEnabled: true,
+          pluginOrigin: 'plugin://combo-ok-p308',
+        });
+        const comboOkHeadBefore = vmFetchUrls.filter((u) => u.includes('plugin://combo-ok-p308/')).length;
+        p308.applyPayload(comboOkPayload);
+        await sleep(50);
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://combo-ok-p308/')).length - comboOkHeadBefore,
+          1,
+          'Healthy plugin:// scene-live must emit 1 HEAD probe against /media-proxy/scene-live/<id>',
+        );
+        const comboOkIframes = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        assert.equal(comboOkIframes.length, 1);
+        assert.equal(
+          comboOkIframes[0]._src,
+          comboOkPayload.activeItem.pluginSceneLiveUrl,
+          'Healthy plugin:// scene-live must mount plugin://.../media-proxy/scene-live/<id>',
+        );
+        const okLiveRes = await invokeServerInMemory(studio.server, {
+          method: 'GET',
+          url: new URL(comboOkIframes[0]._src).pathname,
+        });
+        assert.equal(okLiveRes.status, 200);
+        const okSceneCfg = parseSceneLiveCfg(okLiveRes.text());
+        assert.equal(okSceneCfg.sceneImageUrl, `../scene-image/${encodeURIComponent(comboOk.reg.token)}`);
+        assert.equal(okSceneCfg.thumbUrl, `../preview/${encodeURIComponent(comboOk.reg.token)}`);
+        const okImgUrl = new URL(okSceneCfg.sceneImageUrl, comboOkIframes[0]._src);
+        const okThumbUrl = new URL(okSceneCfg.thumbUrl, comboOkIframes[0]._src);
+        assert.equal(okImgUrl.href, `plugin://combo-ok-p308/media-proxy/scene-image/${encodeURIComponent(comboOk.reg.token)}`);
+        assert.equal(okThumbUrl.href, `plugin://combo-ok-p308/media-proxy/preview/${encodeURIComponent(comboOk.reg.token)}`);
+        const okImg1 = await invokeServerInMemory(studio.server, { method: 'GET', url: okImgUrl.pathname });
+        assert.equal(okImg1.status, 404, 'Healthy plugin:// ../scene-image/<id> must propagate 404 for custom-shader scene');
+        const okPrev = await invokeServerInMemory(studio.server, { method: 'GET', url: okThumbUrl.pathname });
+        assert.equal(okPrev.status, 200, 'Healthy plugin:// ../preview/<id> must return 200');
+        assert.ok(okPrev.body.equals(comboPreviewBytes), 'Healthy plugin:// ../preview/<id> body must match preview.jpg');
+        fs.writeFileSync(
+          path.join(comboOk.dir, 'materials', 'base_bg.json'),
+          JSON.stringify({ passes: [{ shader: 'genericimage2', textures: ['base_bg'] }] }),
+        );
+        fs.utimesSync(comboOk.dir, comboFixedTs, comboFixedTs);
+        const okImg2 = await invokeServerInMemory(studio.server, { method: 'GET', url: okImgUrl.pathname });
+        assert.equal(okImg2.status, 404, 'Second healthy plugin:// ../scene-image/<id> must hit negative cache cleanly');
       } finally {
         p308?.destroy?.();
       }
