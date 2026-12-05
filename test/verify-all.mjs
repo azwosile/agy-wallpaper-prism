@@ -12090,8 +12090,10 @@ async function main() {
         assert.ok(liveTxt.includes('../scene-image/s308-hd-scene'), 'scene-live must reference relative ../scene-image/');
         assert.ok(liveTxt.includes('runtime.onBattery ? 1.0 : 2.0'), 'scene-live DPR cap should be 2.0');
 
-        // 2b) Transparent overlay rejection + custom-shader multi-layer preview.jpg fallback
-        const makeTestPng = (w, h, colorType, filterByte, pixelFiller) => {
+        // 2b) Transparent overlay rejection, Paeth/Gray+Alpha/Adam7/zip-bomb PNG hardening,
+        // DXT5/RGBA8888 deferred encode, manifest visible/shader/BOM/mixed-case/!hasPreview,
+        // disk cache versioning (.img.v2.p1/.p0), and media-server negative cache.
+        const makeTestPng = (w, h, colorType, filterByte, pixelFiller, pngOpts = {}) => {
           const crc32Buf = (buf) => {
             let c = 0xffffffff;
             for (const b of buf) {
@@ -12114,15 +12116,42 @@ async function main() {
           ihdr.writeUInt32BE(h, 4);
           ihdr[8] = 8;
           ihdr[9] = colorType;
-          const bpp = colorType === 6 ? 4 : 3;
-          const rows = [];
-          for (let y = 0; y < h; y += 1) {
-            const row = Buffer.alloc(1 + w * bpp, 0);
-            row[0] = filterByte;
-            pixelFiller(row, y, w, bpp);
-            rows.push(row);
+          ihdr[10] = pngOpts.compression ?? 0;
+          ihdr[11] = pngOpts.filterMethod ?? 0;
+          ihdr[12] = pngOpts.interlace ?? 0;
+          const bpp = colorType === 6 ? 4 : colorType === 4 ? 2 : 3;
+          let idat = pngOpts.rawIdat || null;
+          if (!idat) {
+            const rows = [];
+            let prevRaw = null;
+            for (let y = 0; y < h; y += 1) {
+              const stride = w * bpp;
+              if (pngOpts.encodeFilter && filterByte === 4) {
+                const rawRow = Buffer.alloc(stride, 0);
+                pixelFiller(rawRow, y, w, bpp);
+                const filtRow = Buffer.alloc(1 + stride, 0);
+                filtRow[0] = 4;
+                for (let i = 0; i < stride; i += 1) {
+                  const a = i >= bpp ? rawRow[i - bpp] : 0;
+                  const b = prevRaw ? prevRaw[i] : 0;
+                  const c = (prevRaw && i >= bpp) ? prevRaw[i - bpp] : 0;
+                  const pa = Math.abs(b - c);
+                  const pb = Math.abs(a - c);
+                  const pc = Math.abs(a + b - 2 * c);
+                  const pr = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+                  filtRow[1 + i] = (rawRow[i] - pr) & 0xff;
+                }
+                prevRaw = rawRow;
+                rows.push(filtRow);
+              } else {
+                const row = Buffer.alloc(1 + stride, 0);
+                row[0] = filterByte;
+                pixelFiller(row, y, w, bpp);
+                rows.push(row);
+              }
+            }
+            idat = zlib.deflateSync(Buffer.concat(rows));
           }
-          const idat = zlib.deflateSync(Buffer.concat(rows));
           return Buffer.concat([
             Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
             pngChunk('IHDR', ihdr),
@@ -12137,63 +12166,262 @@ async function main() {
         const previewJpgAbs = path.join(tmpLayeredDir, 'preview.jpg');
         fs.writeFileSync(previewJpgAbs, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]));
 
-        // Larger 128x128 Paeth-filtered nearly-transparent RGBA overlay vs smaller 64x64 opaque RGB background
-        // (both >= 64px & >= 256 bytes so inspectSceneContainer includes them)
-        const overlayPng = makeTestPng(128, 128, 6, 4, (row, y, w, bpp) => {
+        // Use non-helper name `hud_frame.tex` (NOT `hud_overlay.tex` which matches isLikelyMaskOrHelper)
+        // and genuine non-zero Paeth-encoded alpha so removing/breaking Paeth unfiltering flips both ratios:
+        // - `hud_frame.tex`: true alpha in [64..127] (0% opaque), Paeth residuals ~255 (>=128) on >95% of pixels
+        // - `base_bg.tex`: true alpha = 255 (100% opaque), Paeth residuals = 0 on 99.98% of pixels
+        const hudFramePng = makeTestPng(128, 128, 6, 4, (rawRow, y, w, bpp) => {
           for (let x = 0; x < w; x += 1) {
-            row[1 + x * bpp] = (x * 17 + y * 31) & 0xff;
-            row[1 + x * bpp + 1] = (x * 29 + y * 13) & 0xff;
-            row[1 + x * bpp + 2] = (x * 43 + y * 7) & 0xff;
-            row[1 + x * bpp + 3] = 0;
+            rawRow[x * bpp] = (x * 17 + y * 31) & 0xff;
+            rawRow[x * bpp + 1] = (x * 29 + y * 13) & 0xff;
+            rawRow[x * bpp + 2] = (x * 43 + y * 7) & 0xff;
+            rawRow[x * bpp + 3] = 127 - ((x + y * 3) & 63);
           }
-        });
-        const bgRgbPng = makeTestPng(64, 64, 2, 0, (row, y, w, bpp) => {
+        }, { encodeFilter: true });
+        const bgPaethPng = makeTestPng(64, 64, 6, 4, (rawRow, y, w, bpp) => {
           for (let x = 0; x < w; x += 1) {
-            row[1 + x * bpp] = (x * 11 + y * 19) & 0xff;
-            row[1 + x * bpp + 1] = (x * 23 + y * 37) & 0xff;
-            row[1 + x * bpp + 2] = (x * 41 + y * 53) & 0xff;
+            rawRow[x * bpp] = (x * 11 + y * 19) & 0xff;
+            rawRow[x * bpp + 1] = (x * 23 + y * 37) & 0xff;
+            rawRow[x * bpp + 2] = (x * 41 + y * 53) & 0xff;
+            rawRow[x * bpp + 3] = 255;
           }
-        });
+        }, { encodeFilter: true });
         fs.writeFileSync(
-          path.join(tmpLayeredDir, 'materials', 'hud_overlay.tex'),
-          buildTex({ format: 0, texW: 128, texH: 128, imgW: 128, imgH: 128, ver: 3, fif: 13, payload: overlayPng }),
+          path.join(tmpLayeredDir, 'materials', 'hud_frame.tex'),
+          buildTex({ format: 0, texW: 128, texH: 128, imgW: 128, imgH: 128, ver: 3, fif: 13, payload: hudFramePng }),
         );
         fs.writeFileSync(
           path.join(tmpLayeredDir, 'materials', 'base_bg.tex'),
-          buildTex({ format: 0, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: 13, payload: bgRgbPng }),
+          buildTex({ format: 0, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: 13, payload: bgPaethPng }),
         );
         fs.writeFileSync(
           path.join(tmpLayeredDir, 'models', 'base_bg.json'),
           JSON.stringify({ material: 'materials/base_bg.json' }),
         );
         fs.writeFileSync(
-          path.join(tmpLayeredDir, 'models', 'hud_overlay.json'),
-          JSON.stringify({ material: 'materials/hud_overlay.json' }),
+          path.join(tmpLayeredDir, 'models', 'hud_frame.json'),
+          JSON.stringify({ material: 'materials/hud_frame.json' }),
         );
         fs.writeFileSync(
           path.join(tmpLayeredDir, 'materials', 'base_bg.json'),
           JSON.stringify({ passes: [{ shader: 'dragon_theme', textures: ['base_bg'] }] }),
         );
         fs.writeFileSync(
-          path.join(tmpLayeredDir, 'materials', 'hud_overlay.json'),
-          JSON.stringify({ passes: [{ shader: 'dragon_hud', textures: ['hud_overlay'] }] }),
+          path.join(tmpLayeredDir, 'materials', 'hud_frame.json'),
+          JSON.stringify({ passes: [{ shader: 'dragon_hud', textures: ['hud_frame'] }] }),
         );
         fs.writeFileSync(
           path.join(tmpLayeredDir, 'scene.json'),
           JSON.stringify({
             objects: [
               { id: 1, name: 'BG', image: 'models/base_bg.json' },
-              { id: 2, name: 'HUD', image: 'models/hud_overlay.json' },
+              { id: 2, name: 'HUD', image: 'models/hud_frame.json' },
             ],
           }),
         );
 
-        const exNoPreview = extractSceneImagePayload(tmpLayeredDir, { hasPreview: false });
-        assert.equal(exNoPreview?.width, 64, 'must reject 128x128 transparent overlay and pick 64x64 opaque base_bg');
+        const layeredInspected = inspectSceneContainer(tmpLayeredDir);
+        assert.equal(
+          layeredInspected.imageCandidates.length,
+          2,
+          'hud_frame.tex must reach candidate scoring (not filtered out by isLikelyMaskOrHelper)',
+        );
+        const hudDirect = extractImageFromTexBytes(fs.readFileSync(path.join(tmpLayeredDir, 'materials', 'hud_frame.tex')));
+        const bgDirect = extractImageFromTexBytes(fs.readFileSync(path.join(tmpLayeredDir, 'materials', 'base_bg.tex')));
+        assert.ok(hudDirect && hudDirect.opaqueRatio < 0.05, `Paeth transparent hud_frame must score <0.05, got ${hudDirect?.opaqueRatio}`);
+        assert.ok(bgDirect && bgDirect.opaqueRatio > 0.99, `Paeth opaque base_bg must score >0.99, got ${bgDirect?.opaqueRatio}`);
+
+        const exNoPreview = extractSceneImagePayload(tmpLayeredDir, { cacheDir: tmpCacheDir, hasPreview: false });
+        assert.equal(exNoPreview?.width, 64, 'must reject 128x128 transparent hud_frame and pick 64x64 opaque base_bg');
         assert.equal(exNoPreview?.height, 64);
-        const exWithPreview = extractSceneImagePayload(tmpLayeredDir, { hasPreview: true });
+        assert.equal(exNoPreview?.kind, 'file');
+        assert.equal(exNoPreview?.cached, false);
+        assert.ok(exNoPreview.absPath.includes('.img.v2.p0.'), 'disk cache path must include .img.v2.p0 version tag');
+        const exNoPreviewCached = extractSceneImagePayload(tmpLayeredDir, { cacheDir: tmpCacheDir, hasPreview: false });
+        assert.equal(exNoPreviewCached?.cached, true);
+        assert.equal(exNoPreviewCached?.absPath, exNoPreview.absPath);
+        const exWithPreview = extractSceneImagePayload(tmpLayeredDir, { cacheDir: tmpCacheDir, hasPreview: true });
         assert.equal(exWithPreview, null, 'custom-shader multi-layer scene must fall back to preview.jpg when available');
 
+        // (a) Zip-bomb PNG (64x64 IHDR, IDAT inflates to 20 MiB) rejected safely without OOM + Gray+Alpha check
+        const zipBombIdat = zlib.deflateSync(Buffer.alloc(20 * 1024 * 1024, 0));
+        const zipBombPng = makeTestPng(64, 64, 6, 0, () => {}, { rawIdat: zipBombIdat });
+        const zipBombHit = extractImageFromTexBytes(buildTex({ format: 0, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: 13, payload: zipBombPng }));
+        assert.equal(zipBombHit?.mime, 'image/png');
+        assert.equal(zipBombHit?.opaqueRatio, 1, 'zip-bomb PNG must be rejected safely by maxOutputLength and fail-open to 1');
+        const grayAlphaTransparent = makeTestPng(64, 64, 4, 0, (row, y, w, bpp) => {
+          for (let x = 0; x < w; x += 1) {
+            row[1 + x * bpp] = 180;
+            row[1 + x * bpp + 1] = 16;
+          }
+        });
+        const grayHit = extractImageFromTexBytes(buildTex({ format: 0, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: 13, payload: grayAlphaTransparent }));
+        assert.ok(grayHit && grayHit.opaqueRatio < 0.05, `Gray+Alpha transparent PNG must score <0.05, got ${grayHit?.opaqueRatio}`);
+
+        // (b) 100% opaque Adam7 interlaced PNG must NOT be mis-rejected
+        const adam7Passes = [
+          [8, 8], [8, 8], [16, 8], [16, 16], [32, 16], [32, 32], [64, 32],
+        ];
+        const adam7Rows = [];
+        for (const [pw, ph] of adam7Passes) {
+          for (let y = 0; y < ph; y += 1) {
+            const row = Buffer.alloc(1 + pw * 4, 0);
+            row[0] = 0;
+            for (let x = 0; x < pw; x += 1) {
+              row[1 + x * 4] = 30;
+              row[1 + x * 4 + 1] = 40;
+              row[1 + x * 4 + 2] = 50;
+              row[1 + x * 4 + 3] = 255;
+            }
+            adam7Rows.push(row);
+          }
+        }
+        const adam7OpaquePng = makeTestPng(64, 64, 6, 0, () => {}, {
+          interlace: 1,
+          rawIdat: zlib.deflateSync(Buffer.concat(adam7Rows)),
+        });
+        const adam7Hit = extractImageFromTexBytes(buildTex({ format: 0, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: 13, payload: adam7OpaquePng }));
+        assert.equal(adam7Hit?.opaqueRatio, 1, '100% opaque Adam7 interlaced PNG must not be mis-scored as transparent');
+
+        // (c) DXT5 / RGBA8888 transparent vs opaque selection with deferred single PNG encode
+        const tmpDxtDir = path.join(SCRATCH_ROOT, 's308-dxt-select');
+        fs.mkdirSync(path.join(tmpDxtDir, 'materials'), { recursive: true });
+        const dxt5Trans128 = Buffer.alloc((128 / 4) * (128 / 4) * 16, 0);
+        const rgbaTrans128 = Buffer.alloc(128 * 128 * 4, 0);
+        const dxt5Opaque64 = Buffer.alloc((64 / 4) * (64 / 4) * 16, 0);
+        for (let b = 0; b < (64 / 4) * (64 / 4); b += 1) {
+          const off = b * 16;
+          dxt5Opaque64[off] = 255;
+          dxt5Opaque64[off + 1] = 255;
+          dxt5Opaque64.writeUInt16LE(0x001f, off + 8); // pure blue RGB565
+          dxt5Opaque64.writeUInt16LE(0x001f, off + 10);
+        }
+        fs.writeFileSync(
+          path.join(tmpDxtDir, 'materials', 'frame_dxt5.tex'),
+          buildTex({ format: 4, texW: 128, texH: 128, imgW: 128, imgH: 128, ver: 3, fif: -1, payload: dxt5Trans128 }),
+        );
+        fs.writeFileSync(
+          path.join(tmpDxtDir, 'materials', 'frame_rgba.tex'),
+          buildTex({ format: 0, texW: 128, texH: 128, imgW: 128, imgH: 128, ver: 3, fif: -1, payload: rgbaTrans128 }),
+        );
+        fs.writeFileSync(
+          path.join(tmpDxtDir, 'materials', 'solid_dxt5.tex'),
+          buildTex({ format: 4, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: -1, payload: dxt5Opaque64 }),
+        );
+        const exDxt = extractSceneImagePayload(tmpDxtDir, { hasPreview: false });
+        assert.equal(exDxt?.width, 64, 'DXT5/RGBA8888 selection must reject 128x128 transparent and pick 64x64 opaque DXT5');
+        assert.equal(exDxt?.height, 64);
+        const decExDxt = decodePngRgba(exDxt.bytes);
+        assert.equal(decExDxt.pixelAt(0, 0).b, 255);
+        assert.equal(decExDxt.pixelAt(0, 0).a, 255);
+
+        // (d) visible: false AND visible: { user, value: false } hidden-layer deprioritization
+        //     + standardShaderTexPaths guard (generic2 + custom fx sharing bg must NOT fall back)
+        const tmpVisDir = path.join(SCRATCH_ROOT, 's308-hidden-layers');
+        fs.mkdirSync(path.join(tmpVisDir, 'materials'), { recursive: true });
+        fs.mkdirSync(path.join(tmpVisDir, 'models'), { recursive: true });
+        const opaque128Rgba = Buffer.alloc(128 * 128 * 4, 255);
+        const opaque64Rgba = Buffer.alloc(64 * 64 * 4, 255);
+        fs.writeFileSync(
+          path.join(tmpVisDir, 'materials', 'hidden_bool.tex'),
+          buildTex({ format: 0, texW: 128, texH: 128, imgW: 128, imgH: 128, ver: 3, fif: -1, payload: opaque128Rgba }),
+        );
+        fs.writeFileSync(
+          path.join(tmpVisDir, 'materials', 'hidden_bound.tex'),
+          buildTex({ format: 0, texW: 128, texH: 128, imgW: 128, imgH: 128, ver: 3, fif: -1, payload: opaque128Rgba }),
+        );
+        fs.writeFileSync(
+          path.join(tmpVisDir, 'materials', 'shown_bg.tex'),
+          buildTex({ format: 0, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: -1, payload: opaque64Rgba }),
+        );
+        fs.writeFileSync(path.join(tmpVisDir, 'models', 'hidden_bool.json'), JSON.stringify({ material: 'materials/hidden_bool.json' }));
+        fs.writeFileSync(path.join(tmpVisDir, 'models', 'hidden_bound.json'), JSON.stringify({ material: 'materials/hidden_bound.json' }));
+        fs.writeFileSync(path.join(tmpVisDir, 'models', 'shown_bg.json'), JSON.stringify({ material: 'materials/shown_bg.json' }));
+        fs.writeFileSync(path.join(tmpVisDir, 'models', 'shared_fx.json'), JSON.stringify({ material: 'materials/shared_fx.json' }));
+        fs.writeFileSync(path.join(tmpVisDir, 'materials', 'hidden_bool.json'), JSON.stringify({ passes: [{ shader: 'genericimage2', textures: ['hidden_bool'] }] }));
+        fs.writeFileSync(path.join(tmpVisDir, 'materials', 'hidden_bound.json'), JSON.stringify({ passes: [{ shader: 'genericimage2', textures: ['hidden_bound'] }] }));
+        fs.writeFileSync(path.join(tmpVisDir, 'materials', 'shown_bg.json'), JSON.stringify({ passes: [{ shader: 'generic2', textures: ['shown_bg'] }] }));
+        fs.writeFileSync(path.join(tmpVisDir, 'materials', 'shared_fx.json'), JSON.stringify({ passes: [{ shader: 'dragon_fx', textures: ['shown_bg', 'extra_fx'] }] }));
+        fs.writeFileSync(
+          path.join(tmpVisDir, 'scene.json'),
+          JSON.stringify({
+            objects: [
+              { id: 1, name: 'HiddenBool', visible: false, image: 'models/hidden_bool.json' },
+              { id: 2, name: 'HiddenBound', visible: { user: 'u', value: false }, image: 'models/hidden_bound.json' },
+              { id: 3, name: 'ShownBg', visible: { user: 'u', value: true }, image: 'models/shown_bg.json' },
+              { id: 4, name: 'SharedFx', image: 'models/shared_fx.json' },
+            ],
+          }),
+        );
+        const exVis = extractSceneImagePayload(tmpVisDir, { hasPreview: true });
+        assert.equal(exVis?.width, 64, 'must deprioritize both visible:false and bound visible:{value:false} and keep shared standard-shader bg');
+        assert.equal(exVis?.height, 64);
+
+        // (e) !hasPreview all-transparent fallback must return best opaqueRatio*baseScore image (not null)
+        const tmpTransDir = path.join(SCRATCH_ROOT, 's308-all-transparent');
+        fs.mkdirSync(path.join(tmpTransDir, 'materials'), { recursive: true });
+        const transLow = Buffer.alloc(64 * 64 * 4, 0);
+        const transMid = Buffer.alloc(64 * 64 * 4, 0);
+        for (let i = 0; i < 64 * 64; i += 1) {
+          transLow[i * 4] = 200; transLow[i * 4 + 1] = 20; transLow[i * 4 + 2] = 20;
+          transLow[i * 4 + 3] = (i % 20 === 0) ? 255 : 0; // ~5% opaque
+          transMid[i * 4] = 20; transMid[i * 4 + 1] = 210; transMid[i * 4 + 2] = 30;
+          transMid[i * 4 + 3] = (i % 5 === 0) ? 255 : 0; // ~20% opaque
+        }
+        fs.writeFileSync(
+          path.join(tmpTransDir, 'materials', 'low_alpha.tex'),
+          buildTex({ format: 0, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: -1, payload: transLow }),
+        );
+        fs.writeFileSync(
+          path.join(tmpTransDir, 'materials', 'mid_alpha.tex'),
+          buildTex({ format: 0, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: -1, payload: transMid }),
+        );
+        assert.equal(
+          extractSceneImagePayload(tmpTransDir, { hasPreview: true }),
+          null,
+          'all-transparent scene with preview.jpg must still return null to prefer preview',
+        );
+        const exAllTransNoPreview = extractSceneImagePayload(tmpTransDir, { hasPreview: false });
+        assert.ok(exAllTransNoPreview && exAllTransNoPreview.bytes?.byteLength >= 64, '!hasPreview all-transparent scene must fall back to best candidate instead of null');
+        const decTransWin = decodePngRgba(exAllTransNoPreview.bytes);
+        assert.equal(decTransWin.pixelAt(0, 0).g, 210, 'must pick higher opaqueRatio*baseScore candidate');
+
+        // (f) Mixed-case loose scene asset resolution + `./` non-materials path + UTF-8 BOM + .img.v2.p1 disk cache
+        const tmpMixedDir = path.join(SCRATCH_ROOT, 's308-mixed-case-scene');
+        fs.mkdirSync(path.join(tmpMixedDir, 'Models'), { recursive: true });
+        fs.mkdirSync(path.join(tmpMixedDir, 'Materials'), { recursive: true });
+        fs.mkdirSync(path.join(tmpMixedDir, 'Backgrounds'), { recursive: true });
+        fs.writeFileSync(
+          path.join(tmpMixedDir, 'Backgrounds', 'HeroBg.tex'),
+          buildTex({ format: 0, texW: 64, texH: 64, imgW: 64, imgH: 64, ver: 3, fif: -1, payload: opaque64Rgba }),
+        );
+        fs.writeFileSync(
+          path.join(tmpMixedDir, 'Backgrounds', 'HiddenAlt.tex'),
+          buildTex({ format: 0, texW: 128, texH: 128, imgW: 128, imgH: 128, ver: 3, fif: -1, payload: opaque128Rgba }),
+        );
+        fs.writeFileSync(path.join(tmpMixedDir, 'Models', 'HeroBg.json'), JSON.stringify({ material: './Materials/HeroBg.json' }));
+        fs.writeFileSync(path.join(tmpMixedDir, 'Models', 'HiddenAlt.json'), JSON.stringify({ material: './Materials/HiddenAlt.json' }));
+        fs.writeFileSync(path.join(tmpMixedDir, 'Materials', 'HeroBg.json'), JSON.stringify({ passes: [{ shader: 'generic2', textures: ['./Backgrounds/HeroBg'] }] }));
+        fs.writeFileSync(path.join(tmpMixedDir, 'Materials', 'HiddenAlt.json'), JSON.stringify({ passes: [{ shader: 'generic2', textures: ['./Backgrounds/HiddenAlt'] }] }));
+        fs.writeFileSync(
+          path.join(tmpMixedDir, 'scene.json'),
+          `\uFEFF${JSON.stringify({
+            objects: [
+              { id: 1, name: 'EscapeAttempt', image: '../outside_escape.json' },
+              { id: 2, name: 'HiddenAlt', visible: false, image: './Models/HiddenAlt.json' },
+              { id: 3, name: 'HeroBg', image: './Models/HeroBg.json' },
+            ],
+          })}`,
+        );
+        const exMixed1 = extractSceneImagePayload(tmpMixedDir, { cacheDir: tmpCacheDir, hasPreview: true });
+        assert.equal(exMixed1?.width, 64, 'mixed-case loose scene + BOM + ./Backgrounds/ path must deprioritize hidden 128x128');
+        assert.equal(exMixed1?.cached, false);
+        assert.ok(exMixed1.absPath.includes('.img.v2.p1.'), 'hasPreview=true disk cache must include .img.v2.p1 tag');
+        const exMixed2 = extractSceneImagePayload(tmpMixedDir, { cacheDir: tmpCacheDir, hasPreview: true });
+        assert.equal(exMixed2?.cached, true);
+        assert.equal(exMixed2?.absPath, exMixed1.absPath);
+
+        // (g) /scene-image/ negative cache avoids re-extraction on second request & invalidates on mtimeTag/hasPreview
         srvS308.registerEntry({
           id: 's308-layered-custom-shader',
           title: 'S308 Layered Custom Shader',
@@ -12214,8 +12442,58 @@ async function main() {
             webEntryRel: '',
           },
         });
-        const rLayeredImg = await invokeServerInMemory(srvS308.server, { method: 'GET', url: '/scene-image/s308-layered-custom-shader' });
-        assert.equal(rLayeredImg.status, 404, '/scene-image/ must return 404 for custom-shader multi-layer scene with preview.jpg');
+        const fixedLayeredTs = new Date(Math.floor(Date.now() / 1000) * 1000);
+        fs.utimesSync(tmpLayeredDir, fixedLayeredTs, fixedLayeredTs);
+        const rLayeredImg1 = await invokeServerInMemory(srvS308.server, { method: 'GET', url: '/scene-image/s308-layered-custom-shader' });
+        assert.equal(rLayeredImg1.status, 404, '/scene-image/ must return 404 for custom-shader multi-layer scene with preview.jpg');
+
+        // Overwrite base_bg.json to standard shader while preserving dir mtime:
+        // second GET must STILL return 404 (negative cache hit, zero re-extraction).
+        fs.writeFileSync(
+          path.join(tmpLayeredDir, 'materials', 'base_bg.json'),
+          JSON.stringify({ passes: [{ shader: 'genericimage2', textures: ['base_bg'] }] }),
+        );
+        fs.utimesSync(tmpLayeredDir, fixedLayeredTs, fixedLayeredTs);
+        const rLayeredImg2 = await invokeServerInMemory(srvS308.server, { method: 'GET', url: '/scene-image/s308-layered-custom-shader' });
+        assert.equal(rLayeredImg2.status, 404, 'second GET with unchanged mtimeTag must hit negative cache instead of re-extracting');
+
+        // Bump dir mtime -> negative cache invalidated -> re-extracts updated standard-shader scene -> 200.
+        const bumpedTs1 = new Date(fixedLayeredTs.getTime() + 5000);
+        fs.utimesSync(tmpLayeredDir, bumpedTs1, bumpedTs1);
+        const rLayeredImg3 = await invokeServerInMemory(srvS308.server, { method: 'GET', url: '/scene-image/s308-layered-custom-shader' });
+        assert.equal(rLayeredImg3.status, 200, 'mtimeTag change must invalidate negative cache and serve 200');
+
+        // Revert to custom shader and verify hasPreview toggle (p1 -> p0) invalidates negative cache.
+        fs.writeFileSync(
+          path.join(tmpLayeredDir, 'materials', 'base_bg.json'),
+          JSON.stringify({ passes: [{ shader: 'dragon_theme', textures: ['base_bg'] }] }),
+        );
+        const bumpedTs2 = new Date(fixedLayeredTs.getTime() + 10000);
+        fs.utimesSync(tmpLayeredDir, bumpedTs2, bumpedTs2);
+        const rLayeredImg4 = await invokeServerInMemory(srvS308.server, { method: 'GET', url: '/scene-image/s308-layered-custom-shader' });
+        assert.equal(rLayeredImg4.status, 404, 'reverted custom-shader scene with preview must cache 404 under p1');
+        srvS308.registerEntry({
+          id: 's308-layered-custom-shader',
+          title: 'S308 Layered Custom Shader',
+          kind: 'scene',
+          source: 'local',
+          sceneMode: 'live',
+          schemeColor: '#dae3f4',
+          _fs: {
+            projectDir: tmpLayeredDir,
+            primaryAbs: null,
+            previewAbs: null,
+            slidesAbs: [],
+            sceneContainerAbs: tmpLayeredDir,
+            hasSceneVideo: false,
+            hasSceneImage: true,
+            hasSceneAudio: false,
+            looseAudioAbs: null,
+            webEntryRel: '',
+          },
+        });
+        const rLayeredImg5 = await invokeServerInMemory(srvS308.server, { method: 'GET', url: '/scene-image/s308-layered-custom-shader' });
+        assert.equal(rLayeredImg5.status, 200, 'hasPreview change (p1 -> p0) must invalidate negative cache and serve 200');
 
         const regWeb = srvS308.registerFile('s308-web-1', webHtmlFile, 'web');
         assert.ok(regWeb.webUrl);

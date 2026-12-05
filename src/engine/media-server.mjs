@@ -84,6 +84,7 @@ const MIME_BY_EXT = Object.freeze({
 const SAFE_TOKEN_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 const SCENE_BUFFER_CACHE_MAX_BYTES = 192 * 1024 * 1024;
 const SCENE_BUFFER_CACHE_MAX_ENTRIES = 6;
+const SCENE_NEGATIVE_CACHE_MAX_ENTRIES = 64;
 const MSE_HEAD_PROBE_BYTES = 65536;
 const MSE_TAIL_PROBE_BYTES = 262144;
 const MSE_MAX_CONCURRENCY = 2;
@@ -906,26 +907,65 @@ export async function createMediaServer(opts = {}) {
     return job;
   }
 
-  function getCachedSceneBuffer(cacheKey, loaderFn) {
+  function countSceneCacheKind(kind) {
+    let n = 0;
+    for (const v of scenePayloadCache.values()) {
+      if (v.kind === kind) n += 1;
+    }
+    return n;
+  }
+
+  function evictOldestSceneCacheEntry(kind) {
+    for (const [k, v] of scenePayloadCache.entries()) {
+      if (v.kind === kind) {
+        scenePayloadCache.delete(k);
+        if (v.bytes?.byteLength) {
+          sceneCacheBytes = Math.max(0, sceneCacheBytes - v.bytes.byteLength);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function getCachedSceneBuffer(cacheKey, loaderFn, opts = null) {
     const hit = scenePayloadCache.get(cacheKey);
     if (hit) {
+      const meta = opts?.nullMeta;
+      const valid = hit.kind !== 'none' || !meta || (
+        hit.mtimeTag === String(meta.mtimeTag ?? '') &&
+        hit.hasPreview === Boolean(meta.hasPreview)
+      );
+      if (valid) {
+        scenePayloadCache.delete(cacheKey);
+        scenePayloadCache.set(cacheKey, hit);
+        return hit.kind === 'none' ? null : hit;
+      }
       scenePayloadCache.delete(cacheKey);
-      scenePayloadCache.set(cacheKey, hit);
-      return hit;
     }
     const loaded = loaderFn();
-    if (!loaded) return null;
+    if (!loaded) {
+      if (opts?.cacheNull) {
+        while (countSceneCacheKind('none') >= SCENE_NEGATIVE_CACHE_MAX_ENTRIES) {
+          if (!evictOldestSceneCacheEntry('none')) break;
+        }
+        scenePayloadCache.set(cacheKey, {
+          kind: 'none',
+          mtimeTag: String(opts.nullMeta?.mtimeTag ?? ''),
+          hasPreview: Boolean(opts.nullMeta?.hasPreview),
+        });
+      }
+      return null;
+    }
     if (loaded.kind === 'buffer' && loaded.bytes && loaded.bytes.byteLength <= SCENE_BUFFER_CACHE_MAX_BYTES) {
       while (
-        scenePayloadCache.size > 0
-        && (
-          scenePayloadCache.size >= SCENE_BUFFER_CACHE_MAX_ENTRIES
-          || sceneCacheBytes + loaded.bytes.byteLength > SCENE_BUFFER_CACHE_MAX_BYTES
+        countSceneCacheKind('buffer') >= SCENE_BUFFER_CACHE_MAX_ENTRIES
+        || (
+          sceneCacheBytes + loaded.bytes.byteLength > SCENE_BUFFER_CACHE_MAX_BYTES
+          && countSceneCacheKind('buffer') > 0
         )
       ) {
-        const [oldestKey, oldestVal] = scenePayloadCache.entries().next().value;
-        scenePayloadCache.delete(oldestKey);
-        sceneCacheBytes = Math.max(0, sceneCacheBytes - (oldestVal.bytes?.byteLength || 0));
+        if (!evictOldestSceneCacheEntry('buffer')) break;
       }
       scenePayloadCache.set(cacheKey, loaded);
       sceneCacheBytes += loaded.bytes.byteLength;
@@ -1462,6 +1502,7 @@ export async function createMediaServer(opts = {}) {
       const payload = getCachedSceneBuffer(
         `img2:${token}:${mtimeTag}:${cacheDir ? 'disk' : 'mem'}:${hasPreview ? 'p1' : 'p0'}`,
         () => extractSceneImagePayload(fsMeta.sceneContainerAbs, { cacheDir, hasPreview }),
+        { cacheNull: true, nullMeta: { mtimeTag, hasPreview } },
       );
       if (!payload) {
         sendJson(req, res, 404, { error: 'No static image texture inside scene container' });
