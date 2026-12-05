@@ -3408,6 +3408,51 @@ async function main() {
         );
         assert.ok(panelImgs[0].src.startsWith('blob:'), `Expected blob: src on panel thumbnail 0, got ${panelImgs[0].src}`);
         assert.ok(panelImgs[1].src.startsWith('blob:'), `Expected blob: src on panel thumbnail 1, got ${panelImgs[1].src}`);
+
+        // Verify clicking a wallpaper card or toggling favorites on an unexpanded grid (shownCount === PAGE_SIZE)
+        // updates selection in place and preserves scrollTop instead of snapping back to the top.
+        const unexpandedItems = Array.from({ length: 110 }, (_, idx) => ({
+          id: `panel-scroll-${idx}`,
+          title: `Scroll Wall ${idx}`,
+          kind: 'image',
+          source: 'local',
+        }));
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: unexpandedItems[0],
+          items: unexpandedItems,
+        });
+        const popBody = mockDoc.getElementById('agy-prism-popover')?.querySelector('.pp-body');
+        assert.ok(popBody, 'panel-inject.js missing .pp-body scroll container');
+        const cardsBeforeClick = mockDoc.getElementById('agy-prism-popover')?.querySelectorAll('.pp-card') || [];
+        assert.equal(cardsBeforeClick.length, 90, 'Unexpanded grid should show PAGE_SIZE (90) cards');
+        popBody.scrollTop = 260;
+        const targetCard = cardsBeforeClick[10];
+        targetCard.click();
+        const cardsAfterClick = mockDoc.getElementById('agy-prism-popover')?.querySelectorAll('.pp-card') || [];
+        assert.equal(cardsAfterClick[10], targetCard, 'Selecting a wallpaper must update card state in place without tearing down the grid');
+        assert.equal(targetCard.getAttribute('aria-current'), 'true', 'Clicked wallpaper card must become aria-current="true"');
+        assert.equal(cardsAfterClick[0].getAttribute('aria-current'), 'false', 'Previous wallpaper card must clear aria-current');
+        assert.equal(popBody.scrollTop, 260, 'Clicking a wallpaper on an unexpanded list must not reset scrollTop to 0');
+
+        // Structural rebuild (e.g. toggling favorites) on an unexpanded list must also preserve scrollTop
+        const origRemoveChild = mockDoc.getElementById('agy-prism-popover')?.querySelector('.pp-grid')?.removeChild;
+        const gridEl = mockDoc.getElementById('agy-prism-popover')?.querySelector('.pp-grid');
+        if (gridEl && typeof origRemoveChild === 'function') {
+          gridEl.removeChild = function (c) {
+            popBody.scrollTop = 0; // simulate real browser scroll collapse when grid empties
+            return origRemoveChild.call(this, c);
+          };
+        }
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: ['panel-scroll-10'] },
+          activeItem: unexpandedItems[10],
+          items: unexpandedItems,
+        });
+        assert.equal(popBody.scrollTop, 260, 'Full library grid rebuild on an unexpanded list must still restore prevScrollTop');
+
         panel.destroy();
         assert.ok(
           revokedBlobUrls.length > revokesBeforePanelDestroy,
