@@ -3673,11 +3673,13 @@
       '  backdrop-filter: none !important;\n' +
       '  -webkit-backdrop-filter: none !important;\n' +
       '  border-radius: var(--prism-r-ctl) !important;\n' +
+      '  padding-bottom: 4px !important;\n' +
+      '  box-sizing: border-box !important;\n' +
       '}\n' +
       prefixSticky(GW, '::before') + ' {\n' +
       '  content: "";\n' +
       '  position: absolute;\n' +
-      '  inset: 0;\n' +
+      '  inset: -1px 0 4px 0;\n' +
       '  z-index: -1;\n' +
       '  border-radius: var(--prism-r-ctl) !important;\n' +
       '  pointer-events: none;\n' +
