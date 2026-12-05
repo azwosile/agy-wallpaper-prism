@@ -12372,7 +12372,7 @@ async function main() {
               }
               el.readyState = 4; el.videoWidth = 1920; el.videoHeight = 1080;
               queueMicrotask(() => el.dispatchEvent({ type: 'canplay' }));
-            } else if (t === 'IFRAME' && el._src && el._src !== 'about:blank') {
+            } else if (t === 'IFRAME' && el._src && el._src !== 'about:blank' && !el._src.includes('/hold-load/')) {
               queueMicrotask(() => el.dispatchEvent({ type: 'load' }));
             }
           },
@@ -12403,7 +12403,10 @@ async function main() {
         head: headNode,
         body: bodyNode,
         createElement: makeNode,
-        getElementById(id) { return byId.get(id) || null; },
+        getElementById(id) {
+          const el = byId.get(id);
+          return el && el.isConnected ? el : null;
+        },
         querySelector() { return null; },
         querySelectorAll() { return []; },
         addEventListener() {},
@@ -12411,6 +12414,9 @@ async function main() {
       };
       let releaseObservedBeforeHead = false;
       const vmFetchUrls = [];
+      let stalledWebRecovered = false;
+      let coldDupAborts = 0;
+      let rapidWeb1Aborted = false;
       let vmFakeOffsetMs = 0;
       class VmDate extends Date {
         static now() { return Date.now() + vmFakeOffsetMs; }
@@ -12477,11 +12483,59 @@ async function main() {
           const urlStr = String(u);
           vmFetchUrls.push(urlStr);
           if (urlStr.includes('plugin://stalled-web-p308/') && o?.method === 'HEAD') {
+            if (stalledWebRecovered) return Promise.resolve({ ok: true, status: 200 });
             return new Promise((_resolve, reject) => {
               if (o?.signal) {
                 o.signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })), { once: true });
               }
             });
+          }
+          if (urlStr.includes('plugin://auth-403-p308/') && o?.method === 'HEAD') {
+            return Promise.resolve({ ok: false, status: 403 });
+          }
+          if (urlStr.includes('plugin://partial-404-p308/') && o?.method === 'HEAD') {
+            return Promise.resolve(urlStr.includes('/missing-1/') ? { ok: false, status: 404 } : { ok: true, status: 200 });
+          }
+          if (urlStr.includes('plugin://err-502-p308/') && o?.method === 'HEAD') {
+            return Promise.resolve({ ok: false, status: 502 });
+          }
+          if (urlStr.includes('plugin://net-err-p308/') && o?.method === 'HEAD') {
+            return Promise.reject(new TypeError('Failed to fetch'));
+          }
+          if (urlStr.includes('plugin://cold-dup-p308/') && o?.method === 'HEAD') {
+            return new Promise((_resolve, reject) => {
+              if (o?.signal) {
+                o.signal.addEventListener('abort', () => {
+                  coldDupAborts += 1;
+                  reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+                }, { once: true });
+              }
+            });
+          }
+          if (urlStr.includes('plugin://rapid-switch-p308/') && o?.method === 'HEAD') {
+            if (urlStr.includes('/web1/')) {
+              return new Promise((resolve, reject) => {
+                const t = setTimeout(() => resolve({ ok: true, status: 200 }), 250);
+                if (o?.signal) {
+                  o.signal.addEventListener('abort', () => {
+                    clearTimeout(t);
+                    rapidWeb1Aborted = true;
+                    reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+                  }, { once: true });
+                }
+              });
+            }
+            return Promise.resolve({ ok: true, status: 200 });
+          }
+          if (urlStr.includes('plugin://stalled-after-stale-p308/') && o?.method === 'HEAD') {
+            return new Promise((_resolve, reject) => {
+              if (o?.signal) {
+                o.signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })), { once: true });
+              }
+            });
+          }
+          if (urlStr.includes('plugin://teardown-p308/') && o?.method === 'HEAD') {
+            return new Promise((resolve) => setTimeout(() => resolve({ ok: true, status: 200 }), 60));
           }
           if (urlStr.includes('/media/vid-next') && o?.method === 'HEAD') {
             releaseObservedBeforeHead = Boolean(vNodes[0] && vNodes[0]._src === '' && vNodes[0].loadCalled > 0);
@@ -12651,6 +12705,7 @@ async function main() {
         }
         assert.ok(vNodes.length > beforeSeekDeadlockCount, 'Video stuck at seeking=true, readyState=1 should trigger mountStageMedia remount');
 
+        const testWebHeadBefore = vmFetchUrls.filter((u) => u === 'plugin://test-p308/media-proxy/web/web-p308/index.html').length;
         p308.applyPayload({
           skinEnabled: true,
           config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
@@ -12666,6 +12721,195 @@ async function main() {
         const iframes = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
         assert.equal(iframes.length, 1);
         assert.equal(iframes[0]._src, 'plugin://test-p308/media-proxy/web/web-p308/index.html');
+        const testWebHeadAfter = vmFetchUrls.filter((u) => u === 'plugin://test-p308/media-proxy/web/web-p308/index.html').length;
+        assert.equal(testWebHeadAfter - testWebHeadBefore, 1, 'web mount must still run fast HEAD probe even when origin was previously seen alive');
+
+        // 1) Cold HEAD 200 on a brand-new plugin://fresh-web-p308/ origin emits 1 HEAD and mounts pluginWebUrl
+        const freshHeadBefore = vmFetchUrls.filter((u) => u.includes('plugin://fresh-web-p308/')).length;
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'fresh-web-1',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/fresh-web-1/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/fresh-web-1/index.html',
+            pluginWebUrl: 'plugin://fresh-web-p308/media-proxy/web/fresh-web-1/index.html',
+          },
+        });
+        await sleep(30);
+        const freshIframes = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        assert.equal(freshIframes.length, 1, 'Cold HEAD 200 should mount 1 web iframe');
+        assert.equal(freshIframes[0]._src, 'plugin://fresh-web-p308/media-proxy/web/fresh-web-1/index.html');
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://fresh-web-p308/')).length - freshHeadBefore,
+          1,
+          'Cold HEAD 200 on brand-new origin should emit exactly 1 HEAD',
+        );
+
+        // 2) video receiving 403 must NOT poison alivePluginOrigins; subsequent scene-live still runs HEAD and falls back to HTTP
+        const auth403Before = vmFetchUrls.filter((u) => u.includes('plugin://auth-403-p308/')).length;
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false, muted: true },
+          activeItem: {
+            id: 'vid-403',
+            kind: 'video',
+            mediaUrl: 'http://127.0.0.1:49152/media/vid-403',
+            pluginMediaUrl: 'plugin://auth-403-p308/media-proxy/media/vid-403',
+          },
+        });
+        await sleep(40);
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://auth-403-p308/')).length - auth403Before,
+          1,
+          'video HEAD 403 should emit 1 probe',
+        );
+        assert.notEqual(p308.status().videoTransport, 'plugin', 'video receiving HEAD 403 must fall back off plugin://');
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'scene-403-1',
+            kind: 'scene',
+            sceneMode: 'live',
+            mediaUrl: 'http://127.0.0.1:49152/scene-live/scene-403-1',
+            sceneLiveUrl: 'http://127.0.0.1:49152/scene-live/scene-403-1',
+            pluginSceneLiveUrl: 'plugin://auth-403-p308/media-proxy/scene-live/scene-403-1',
+          },
+        });
+        await sleep(40);
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://auth-403-p308/')).length - auth403Before,
+          2,
+          'scene-live after video 403 must still run HEAD probe (must NOT bypass probe via stale alivePluginOrigins)',
+        );
+        const iframes403 = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        assert.equal(iframes403.length, 1);
+        assert.equal(iframes403[0]._src, 'http://127.0.0.1:49152/scene-live/scene-403-1');
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'scene-403-2',
+            kind: 'scene',
+            sceneMode: 'live',
+            mediaUrl: 'http://127.0.0.1:49152/scene-live/scene-403-2',
+            sceneLiveUrl: 'http://127.0.0.1:49152/scene-live/scene-403-2',
+            pluginSceneLiveUrl: 'plugin://auth-403-p308/media-proxy/scene-live/scene-403-2',
+          },
+        });
+        await sleep(30);
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://auth-403-p308/')).length - auth403Before,
+          2,
+          'web/scene HEAD 403 should blacklist plugin:// origin for subsequent switches',
+        );
+        assert.equal(vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe')[0]._src, 'http://127.0.0.1:49152/scene-live/scene-403-2');
+
+        // 3) HEAD 404 falls back cleanly WITHOUT blacklisting origin; HEAD 502 and TypeError fall back AND blacklist origin
+        const head404Before = vmFetchUrls.filter((u) => u.includes('plugin://partial-404-p308/')).length;
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'web-404-missing',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/missing-1/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/missing-1/index.html',
+            pluginWebUrl: 'plugin://partial-404-p308/media-proxy/web/missing-1/index.html',
+          },
+        });
+        await sleep(30);
+        assert.equal(vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe')[0]._src, 'http://127.0.0.1:49152/web/missing-1/index.html');
+        assert.equal(vmFetchUrls.filter((u) => u.includes('plugin://partial-404-p308/')).length - head404Before, 1);
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'web-404-present',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/present-2/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/present-2/index.html',
+            pluginWebUrl: 'plugin://partial-404-p308/media-proxy/web/present-2/index.html',
+          },
+        });
+        await sleep(30);
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://partial-404-p308/')).length - head404Before,
+          2,
+          'HEAD 404 on a single item must NOT blacklist the entire plugin:// origin',
+        );
+        assert.equal(
+          vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe')[0]._src,
+          'plugin://partial-404-p308/media-proxy/web/present-2/index.html',
+        );
+
+        const head502Before = vmFetchUrls.filter((u) => u.includes('plugin://err-502-p308/')).length;
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'web-502-1',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/web-502-1/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/web-502-1/index.html',
+            pluginWebUrl: 'plugin://err-502-p308/media-proxy/web/web-502-1/index.html',
+          },
+        });
+        await sleep(30);
+        assert.equal(vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe')[0]._src, 'http://127.0.0.1:49152/web/web-502-1/index.html');
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'web-502-2',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/web-502-2/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/web-502-2/index.html',
+            pluginWebUrl: 'plugin://err-502-p308/media-proxy/web/web-502-2/index.html',
+          },
+        });
+        await sleep(30);
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://err-502-p308/')).length - head502Before,
+          1,
+          'HEAD 502 should blacklist plugin:// origin so subsequent switch bypasses HEAD',
+        );
+        assert.equal(vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe')[0]._src, 'http://127.0.0.1:49152/web/web-502-2/index.html');
+
+        const headNetErrBefore = vmFetchUrls.filter((u) => u.includes('plugin://net-err-p308/')).length;
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'web-neterr-1',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/web-neterr-1/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/web-neterr-1/index.html',
+            pluginWebUrl: 'plugin://net-err-p308/media-proxy/web/web-neterr-1/index.html',
+          },
+        });
+        await sleep(30);
+        assert.equal(vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe')[0]._src, 'http://127.0.0.1:49152/web/web-neterr-1/index.html');
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'web-neterr-2',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/web-neterr-2/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/web-neterr-2/index.html',
+            pluginWebUrl: 'plugin://net-err-p308/media-proxy/web/web-neterr-2/index.html',
+          },
+        });
+        await sleep(30);
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://net-err-p308/')).length - headNetErrBefore,
+          1,
+          'HEAD TypeError reject should blacklist plugin:// origin so subsequent switch bypasses HEAD',
+        );
+        assert.equal(vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe')[0]._src, 'http://127.0.0.1:49152/web/web-neterr-2/index.html');
 
         // Stalled plugin:// HEAD probe for web/scene-live MUST fall back to loopback HTTP (never mount blank plugin:// iframe)
         const stalledHeadBefore = vmFetchUrls.filter((u) => u.includes('plugin://stalled-web-p308/')).length;
@@ -12711,6 +12955,174 @@ async function main() {
         assert.equal(iframesAfterBlacklisted[0]._src, 'http://127.0.0.1:49152/scene-live/scene-stalled-2');
         const stalledHeadAfterSecond = vmFetchUrls.filter((u) => u.includes('plugin://stalled-web-p308/')).length;
         assert.equal(stalledHeadAfterSecond, stalledHeadAfterFirst, 'Blacklisted plugin:// origin should not be re-probed before TTL expiry');
+
+        // 4) Cold-start duplicate applyPayload at 150ms must NOT abort/restart the 350ms HEAD probe (fallback completes within 400ms with 1 HEAD)
+        p308.applyPayload({ skinEnabled: false, config: {}, activeItem: null });
+        await sleep(15);
+        assert.equal(vmDoc.getElementById('agy-prism-stage'), null, 'skinEnabled:false should detach stage before cold-start duplicate probe check');
+        const coldDupBefore = vmFetchUrls.filter((u) => u.includes('plugin://cold-dup-p308/')).length;
+        coldDupAborts = 0;
+        const coldDupPayload = {
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'scene-cold-dup',
+            kind: 'scene',
+            sceneMode: 'live',
+            mediaUrl: 'http://127.0.0.1:49152/scene-live/scene-cold-dup',
+            sceneLiveUrl: 'http://127.0.0.1:49152/scene-live/scene-cold-dup',
+            pluginSceneLiveUrl: 'plugin://cold-dup-p308/media-proxy/scene-live/scene-cold-dup',
+          },
+        };
+        p308.applyPayload(coldDupPayload);
+        await sleep(150);
+        p308.applyPayload(coldDupPayload);
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://cold-dup-p308/')).length - coldDupBefore,
+          1,
+          'Cold-start duplicate applyPayload at 150ms must NOT restart in-flight HEAD probe',
+        );
+        assert.equal(coldDupAborts, 0, 'Cold-start duplicate applyPayload at 150ms must NOT abort in-flight HEAD probe');
+        await sleep(250);
+        const coldDupIframes = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        assert.equal(coldDupIframes.length, 1, 'Cold-start stalled HEAD should finish fallback within 400ms despite 150ms duplicate applyPayload');
+        assert.equal(coldDupIframes[0]._src, 'http://127.0.0.1:49152/scene-live/scene-cold-dup');
+        assert.equal(vmFetchUrls.filter((u) => u.includes('plugin://cold-dup-p308/')).length - coldDupBefore, 1);
+        assert.equal(coldDupAborts, 1, 'Expected only the single 350ms timeout abort on cold-start duplicate check');
+
+        // 5) Rapid switch web1 (slow HEAD) -> web2 (fast HEAD 200) triggers AbortError without poisoning deadPluginOrigins and mounts only 1 web2 iframe
+        rapidWeb1Aborted = false;
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'rapid-web1',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/web1/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/web1/index.html',
+            pluginWebUrl: 'plugin://rapid-switch-p308/media-proxy/web/web1/index.html',
+          },
+        });
+        await sleep(20);
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'rapid-web2',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/web2/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/web2/index.html',
+            pluginWebUrl: 'plugin://rapid-web2-p308/media-proxy/web/web2/index.html',
+          },
+        });
+        await sleep(40);
+        assert.equal(rapidWeb1Aborted, true, 'Rapid switch away from slow web1 HEAD must trigger AbortError');
+        const rapidIframes = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        assert.equal(rapidIframes.length, 1, 'Rapid switch should mount only 1 web2 iframe');
+        assert.equal(rapidIframes[0]._src, 'plugin://rapid-web2-p308/media-proxy/web/web2/index.html');
+        const rapidOriginAfterBefore = vmFetchUrls.filter((u) => u.includes('plugin://rapid-switch-p308/media-proxy/web/web1-after/')).length;
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'rapid-web1-after',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/web1-after/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/web1-after/index.html',
+            pluginWebUrl: 'plugin://rapid-switch-p308/media-proxy/web/web1-after/index.html',
+          },
+        });
+        await sleep(30);
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://rapid-switch-p308/media-proxy/web/web1-after/')).length - rapidOriginAfterBefore,
+          1,
+          'AbortError from rapid switch must NOT poison deadPluginOrigins',
+        );
+        assert.equal(
+          vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe')[0]._src,
+          'plugin://rapid-switch-p308/media-proxy/web/web1-after/index.html',
+        );
+
+        // 6a) Stale iframe error from a replaced wallpaper must NOT clear the new wallpaper's 350ms HEAD probe timer
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'web-stale-old',
+            kind: 'web',
+            mediaUrl: 'http://127.0.0.1:49152/web/hold-load/index.html',
+            webUrl: 'http://127.0.0.1:49152/web/hold-load/index.html',
+            pluginWebUrl: 'plugin://stale-old-p308/media-proxy/web/hold-load/index.html',
+          },
+        });
+        await sleep(30);
+        const staleOldIframes = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        const staleOldIframe = staleOldIframes.find((el) => el._src === 'plugin://stale-old-p308/media-proxy/web/hold-load/index.html');
+        assert.ok(staleOldIframe, 'Expected unsettled pending plugin:// iframe on stage before rapid replacement');
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'scene-after-stale',
+            kind: 'scene',
+            sceneMode: 'live',
+            mediaUrl: 'http://127.0.0.1:49152/scene-live/scene-after-stale',
+            sceneLiveUrl: 'http://127.0.0.1:49152/scene-live/scene-after-stale',
+            pluginSceneLiveUrl: 'plugin://stalled-after-stale-p308/media-proxy/scene-live/scene-after-stale',
+          },
+        });
+        await sleep(20);
+        staleOldIframe.dispatchEvent({ type: 'error' });
+        assert.equal(staleOldIframe._src, 'about:blank', 'Stale iframe error handler must NOT mutate disposed iframe src');
+        await sleep(410);
+        const iframesAfterStaleErr = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        assert.equal(iframesAfterStaleErr.length, 1, 'Stale iframe error must NOT clear the new wallpaper 350ms HEAD probe timer');
+        assert.equal(iframesAfterStaleErr[0]._src, 'http://127.0.0.1:49152/scene-live/scene-after-stale');
+
+        // 6b) skinEnabled: false teardown during in-flight HEAD (even when fetch ignores AbortSignal) leaves 0 leaked stage/iframe
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'scene-teardown',
+            kind: 'scene',
+            sceneMode: 'live',
+            mediaUrl: 'http://127.0.0.1:49152/scene-live/scene-teardown',
+            sceneLiveUrl: 'http://127.0.0.1:49152/scene-live/scene-teardown',
+            pluginSceneLiveUrl: 'plugin://teardown-p308/media-proxy/scene-live/scene-teardown',
+          },
+        });
+        await sleep(15);
+        p308.applyPayload({ skinEnabled: false, config: {}, activeItem: null });
+        await sleep(90);
+        assert.equal(vmDoc.getElementById('agy-prism-stage'), null, 'skinEnabled:false during in-flight HEAD must leave 0 leaked stage');
+        assert.equal(bodyNode.querySelectorAll('iframe').length, 0, 'skinEnabled:false during in-flight HEAD must leave 0 leaked iframe');
+
+        // 6c) deadPluginOrigins TTL expiry recovery re-probes and restores plugin://
+        stalledWebRecovered = true;
+        vmFakeOffsetMs += 310000;
+        const stalledHeadBeforeRecovery = vmFetchUrls.filter((u) => u.includes('plugin://stalled-web-p308/')).length;
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'scene-stalled-recovered',
+            kind: 'scene',
+            sceneMode: 'live',
+            mediaUrl: 'http://127.0.0.1:49152/scene-live/scene-stalled-recovered',
+            sceneLiveUrl: 'http://127.0.0.1:49152/scene-live/scene-stalled-recovered',
+            pluginSceneLiveUrl: 'plugin://stalled-web-p308/media-proxy/scene-live/scene-stalled-recovered',
+          },
+        });
+        await sleep(30);
+        const iframesAfterRecovery = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        assert.equal(iframesAfterRecovery.length, 1);
+        assert.equal(iframesAfterRecovery[0]._src, 'plugin://stalled-web-p308/media-proxy/scene-live/scene-stalled-recovered');
+        assert.equal(
+          vmFetchUrls.filter((u) => u.includes('plugin://stalled-web-p308/')).length - stalledHeadBeforeRecovery,
+          1,
+          'Expired deadPluginOrigins TTL should re-probe plugin:// origin and restore plugin:// mount',
+        );
       } finally {
         p308?.destroy?.();
       }

@@ -6034,6 +6034,7 @@
 
   function disposeWrap(wrap) {
     if (!wrap) return;
+    wrap.__prismProbing = false;
     var idx = state.outgoingWraps.indexOf(wrap);
     if (idx >= 0) state.outgoingWraps.splice(idx, 1);
     if (wrap.__prismAbortControllers) {
@@ -6464,7 +6465,11 @@
       (state.slides ? state.slides.length : 0);
 
     var hasActive = Boolean(state.activeWrap && state.activeWrap.isConnected && state.wallpaperReady);
-    var hasLivePending = Boolean(state.pendingWrap && state.pendingWrap.isConnected && state.pendingMediaTimer);
+    var hasLivePending = Boolean(
+      state.pendingWrap &&
+      (state.pendingWrap.isConnected || state.pendingWrap.__prismProbing) &&
+      state.pendingMediaTimer
+    );
     if (!forceReplace && mediaKey === state.activeMediaKey && (hasActive || hasLivePending)) {
       if (hasActive && !state.transitionTimer && state.activeWrap.style.opacity === '0') {
         state.activeWrap.style.opacity = '';
@@ -7379,6 +7384,7 @@
           }
           var probeSettled = false;
           var headTimedOut = false;
+          nextWrap.__prismProbing = true;
           state.pendingWrap = nextWrap;
           var headTimer = setTimeout(function () {
             headTimedOut = true;
@@ -7387,6 +7393,7 @@
             } catch (_) {}
             if (!probeSettled) {
               probeSettled = true;
+              nextWrap.__prismProbing = false;
               if (state.pendingMediaTimer === headTimer) state.pendingMediaTimer = 0;
               if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq) {
                 disposeWrap(nextWrap);
@@ -7402,13 +7409,14 @@
             .then(function (res) {
               if (probeSettled) return;
               probeSettled = true;
+              nextWrap.__prismProbing = false;
               clearTimeout(headTimer);
               if (state.pendingMediaTimer === headTimer) state.pendingMediaTimer = 0;
               if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq) {
                 disposeWrap(nextWrap);
                 return;
               }
-              if (res && (res.ok || typeof res.status === 'number') && pluginOriginKey) {
+              if (res && (res.ok || res.status === 404) && pluginOriginKey) {
                 state.alivePluginOrigins[pluginOriginKey] = true;
                 delete state.deadPluginOrigins[pluginOriginKey];
               }
@@ -7425,6 +7433,7 @@
             .catch(function () {
               if (probeSettled) return;
               probeSettled = true;
+              nextWrap.__prismProbing = false;
               clearTimeout(headTimer);
               if (state.pendingMediaTimer === headTimer) state.pendingMediaTimer = 0;
               if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq || (!headTimedOut && headAc && headAc.signal && headAc.signal.aborted)) {
@@ -7506,12 +7515,12 @@
       var onWebLoaded = function () {
         if (settledWeb) return;
         settledWeb = true;
-        clearTimeout(state.pendingMediaTimer);
-        state.pendingMediaTimer = 0;
-        if (destroyed || mountSeq !== state.mediaMountSeq || state.activeIframe !== iframe) {
+        if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq || state.activeIframe !== iframe) {
           disposeWrap(nextWrap);
           return;
         }
+        clearTimeout(state.pendingMediaTimer);
+        state.pendingMediaTimer = 0;
         if (!needsWebCrossfade) nextWrap.style.opacity = '';
         commitMount();
         if (shouldExtractAccent(item, state.cfg) && item && item.thumbUrl) {
@@ -7525,6 +7534,11 @@
       };
       var fallbackOrFailWeb = function (isTimeout) {
         if (settledWeb) return;
+        if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq || state.activeIframe !== iframe) {
+          settledWeb = true;
+          disposeWrap(nextWrap);
+          return;
+        }
         if (usePluginWeb && !webFellBack && mediaUrl && mediaUrl !== pluginWebUrl) {
           webFellBack = true;
           if (webPluginOriginKey) markPluginOriginDead(webPluginOriginKey, Boolean(isTimeout));
@@ -7541,6 +7555,7 @@
       };
 
       var mountWebIframe = function (targetUrl, isPluginTarget) {
+        nextWrap.__prismProbing = false;
         if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq || state.activeIframe !== iframe) {
           disposeWrap(nextWrap);
           return;
@@ -7561,12 +7576,8 @@
         iframe.src = activeWebSrc;
       };
 
-      // 仅在 plugin:// 源已由 HEAD 探测证实可用时直接挂载；否则先执行与视频路径一致的 350ms HEAD 探测，
-      // 防止宿主拦截/挂起 plugin:// 子帧后仍触发空白 iframe load 导致场景/网页壁纸闪现后消失，并污染 alivePluginOrigins。
-      if (canTryPluginWeb && webPluginOriginKey && state.alivePluginOrigins[webPluginOriginKey]) {
-        mountWebIframe(pluginWebUrl, true);
-        return;
-      }
+      // 与视频路径一致：仅在 isPluginOriginDead 命中时短路，否则始终先执行 350ms 本地回环 HEAD 探测，
+      // 防止宿主拦截/挂起 plugin:// 子帧后仍触发空白 iframe load 导致场景/网页壁纸闪现后消失，并避免陈旧 alivePluginOrigins 绕过探测。
       if (canTryPluginWeb && typeof W.fetch === 'function') {
         var webHeadAc = typeof W.AbortController === 'function' ? new W.AbortController() : null;
         if (webHeadAc) {
@@ -7575,6 +7586,7 @@
         }
         var webProbeSettled = false;
         var webHeadTimedOut = false;
+        nextWrap.__prismProbing = true;
         var webHeadTimer = setTimeout(function () {
           webHeadTimedOut = true;
           try {
@@ -7582,6 +7594,7 @@
           } catch (_) {}
           if (!webProbeSettled) {
             webProbeSettled = true;
+            nextWrap.__prismProbing = false;
             if (state.pendingMediaTimer === webHeadTimer) state.pendingMediaTimer = 0;
             if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq || state.activeIframe !== iframe) {
               disposeWrap(nextWrap);
@@ -7597,6 +7610,7 @@
           .then(function (res) {
             if (webProbeSettled) return;
             webProbeSettled = true;
+            nextWrap.__prismProbing = false;
             clearTimeout(webHeadTimer);
             if (state.pendingMediaTimer === webHeadTimer) state.pendingMediaTimer = 0;
             if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq || state.activeIframe !== iframe) {
@@ -7611,12 +7625,17 @@
               mountWebIframe(pluginWebUrl, true);
               return;
             }
+            if (res && res.status === 404) {
+              mountWebIframe(mediaUrl, false);
+              return;
+            }
             if (webPluginOriginKey) markPluginOriginDead(webPluginOriginKey, false);
             mountWebIframe(mediaUrl, false);
           })
           .catch(function () {
             if (webProbeSettled) return;
             webProbeSettled = true;
+            nextWrap.__prismProbing = false;
             clearTimeout(webHeadTimer);
             if (state.pendingMediaTimer === webHeadTimer) state.pendingMediaTimer = 0;
             if (
