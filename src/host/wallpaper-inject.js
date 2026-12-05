@@ -5664,8 +5664,11 @@
 
     function findBox(v, name) {
       var end = v.byteLength;
+      var count = 0;
       for (var p = 0; p + 8 <= end;) {
+        if (++count > 256) throw new Error('Too many fMP4 metadata boxes');
         var h = v.getUint32(p) === 1 ? 16 : 8;
+        if (p + h > end) throw new Error('Invalid fMP4 metadata box');
         var len = boxSize(v, p);
         if (!Number.isSafeInteger(len) || len < h || p + len > end) throw new Error('Invalid fMP4 metadata box');
         if (boxType(v, p + 4) === name) return new DataView(v.buffer, v.byteOffset + p + h, len - h);
@@ -5700,8 +5703,8 @@
       if (!timescale) return;
       var traf = findBox(v, 'traf');
       var tfhd = traf && findBox(traf, 'tfhd');
-      var tfdt = traf && findBox(traf, 'tfdt');
-      var trun = traf && findBox(traf, 'trun');
+      var tfdt = tfhd && findBox(traf, 'tfdt');
+      var trun = tfdt && findBox(traf, 'trun');
       if (!tfhd || !tfdt || !trun || tfhd.getUint32(4) !== trackId || !trun.getUint32(4)) return;
       var tf = tfhd.getUint32(0) & 0xffffff;
       var p = 8 + (tf & 1 ? 8 : 0) + (tf & 2 ? 4 : 0) + (tf & 8 ? 4 : 0) + (tf & 16 ? 4 : 0);
@@ -5717,14 +5720,14 @@
         flags = trun.getUint32(p);
         p += 4;
       }
-      // sample_is_non_sync_sample or sample_depends_on == 1.
-      if (flags === null || (flags & 0x10000) || ((flags >>> 24) & 3) === 1) return;
+      // sample_is_non_sync_sample or sample_depends_on is 1 (depends on others) or 3 (reserved).
+      if (flags === null || (flags & 0x10000) || ((flags >>> 24) & 1) === 1) return;
       var version = tfdt.getUint8(0);
       var trVersion = trun.getUint8(0);
       if (version > 1 || trVersion > 1) return;
       var dts = version ? tfdt.getUint32(4) * 4294967296 + tfdt.getUint32(8) : tfdt.getUint32(4);
       var cts = tr & 2048 ? (trVersion ? trun.getInt32(p) : trun.getUint32(p)) : 0;
-      if (!Number.isSafeInteger(dts + cts)) return;
+      if (!Number.isSafeInteger(dts) || !Number.isSafeInteger(dts + cts)) return;
       var pts = (dts + cts) / timescale + offset;
       // A reset or an unexpected timeline should not allow an unsafe eviction.
       if (!Number.isFinite(pts) || (points.length && pts <= points[points.length - 1])) {
@@ -5783,12 +5786,25 @@
         for (var i = points.length - 1; i >= 0; i -= 1) {
           if (points[i] <= desiredEnd && points[i] >= rangeStart && points[i] < currentTime) {
             // Keep the RAP itself, including across browser timestamp rounding.
-            return points[i] - 0.001;
+            var cut = points[i] - 0.001;
+            return cut > 0 ? cut : 0;
           }
         }
         return 0;
       },
     };
+  }
+
+  function isMseHeadEvicted(vid) {
+    if (!vid || !vid.__prismMseActive) return false;
+    if (vid.__prismMseEvicted) return true;
+    try {
+      if (vid.buffered && vid.buffered.length > 0) {
+        var bs0 = Number(vid.buffered.start(0));
+        if (Number.isFinite(bs0) && bs0 > 2.0) return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
   // Streaming MediaSource (MSE) fMP4 fallback player under `https:` hosts when loopback Blob fetch fails or times out.
@@ -5816,6 +5832,7 @@
       mseDone = true;
       if (video) {
         video.__prismMseLoading = false;
+        video.__prismMseActive = false;
       }
       if (ac) {
         try {
@@ -5986,39 +6003,61 @@
 
           var evictOldFramesIfNeeded = function (urgent) {
             try {
-              if (!sb || !sb.buffered || sb.buffered.length === 0 || sb.updating || video.seeking) return Promise.resolve();
+              if (!sb || !sb.buffered || sb.buffered.length === 0 || sb.updating || video.seeking) return Promise.resolve(false);
               var curT = Number(video.currentTime || 0);
               var bStart = Number(sb.buffered.start(0));
               var bEnd = Number(sb.buffered.end(sb.buffered.length - 1));
               if (firstBufStart < 0 && Number.isFinite(bStart)) firstBufStart = bStart;
               var keepBehind = urgent ? 2 : (estimateBytesPerSec() > 4 * 1024 * 1024 ? 2.5 : 6);
               var desiredEnd = curT - keepBehind;
+              var urgentDesiredEnd = curT - 0.1;
               var shouldEvict =
-                (urgent && desiredEnd > bStart + 0.25) ||
+                (urgent && urgentDesiredEnd > bStart + 0.25) ||
                 (curT > 12 && bEnd - bStart > 10 && desiredEnd > bStart) ||
                 (bytesInBufferEst >= MSE_EVICT_TRIGGER_BYTES && desiredEnd > bStart + 0.5);
               // MSE extends removals to the next random access point. Never
               // cut through the GOP that still covers the playhead.
               var rmEnd = 0;
               if (shouldEvict) {
+                var activeIdx = -1;
+                var latestPriorIdx = -1;
                 for (var i = 0; i < sb.buffered.length; i += 1) {
-                  var rangeStart = sb.buffered.start(i);
-                  if (curT >= rangeStart && curT < sb.buffered.end(i)) {
-                    rmEnd = keyframes.cutoff(desiredEnd, rangeStart, curT);
+                  var rStart = Number(sb.buffered.start(i));
+                  var rEnd = Number(sb.buffered.end(i));
+                  if (rStart <= curT + 0.05) latestPriorIdx = i;
+                  if (curT >= rStart - 0.05 && curT <= rEnd + 0.05) {
+                    activeIdx = i;
                     break;
+                  }
+                }
+                if (activeIdx < 0) activeIdx = latestPriorIdx;
+                if (activeIdx >= 0) {
+                  var rangeStart = Number(sb.buffered.start(activeIdx));
+                  rmEnd = keyframes.cutoff(desiredEnd, rangeStart, curT);
+                  if (rmEnd === 0 && urgent) {
+                    rmEnd = keyframes.cutoff(urgentDesiredEnd, rangeStart, curT);
+                  }
+                  if (rmEnd === 0 && activeIdx > 0) {
+                    var prevRangeEnd = Number(sb.buffered.end(activeIdx - 1));
+                    if (prevRangeEnd <= desiredEnd || (urgent && prevRangeEnd < rangeStart)) {
+                      var gapEnd = prevRangeEnd <= desiredEnd ? Math.min(desiredEnd, rangeStart - 0.001) : rangeStart - 0.001;
+                      if (gapEnd > bStart) rmEnd = gapEnd;
+                    }
                   }
                 }
               }
               if (rmEnd > bStart) {
                 var prevSpan = Math.max(0.01, bEnd - bStart);
                 var removedFrac = Math.max(0, Math.min(1, (rmEnd - bStart) / prevSpan));
-                video.__prismMseEvicted = true;
                 sb.remove(0, rmEnd);
+                video.__prismMseEvicted = true;
                 bytesInBufferEst = Math.max(0, Math.round(bytesInBufferEst * (1 - removedFrac)));
-                return waitForUpdateEnd();
+                return waitForUpdateEnd().then(function () {
+                  return true;
+                });
               }
             } catch (_) {}
-            return Promise.resolve();
+            return Promise.resolve(false);
           };
 
           var alignMseInitialPts = function () {
@@ -6065,9 +6104,10 @@
               });
           };
 
-          var appendChunkWithRetry = function (u8, quotaRetries, pauseWaits) {
+          var appendChunkWithRetry = function (u8, quotaRetries, pauseWaits, seekWaits) {
             var retries = quotaRetries || 0;
             var pWaits = pauseWaits || 0;
+            var sWaits = seekWaits || 0;
             return waitForUpdateEnd()
               .then(function () {
                 return evictOldFramesIfNeeded();
@@ -6079,24 +6119,41 @@
                   bytesInBufferEst += u8.byteLength;
                   totalAppendedBytes += u8.byteLength;
                   return waitForUpdateEnd().then(function () {
-                    if (sb.mode === 'segments') keyframes.append(u8, sb.timestampOffset);
+                    if (mseDone || destroyed || isStale()) return;
+                    try {
+                      if (sb.mode === 'segments') keyframes.append(u8, sb.timestampOffset);
+                    } catch (_) {}
                   });
                 } catch (appendErr) {
                   if (appendErr && appendErr.name === 'QuotaExceededError') {
                     var hasBuf = sb.buffered && sb.buffered.length > 0;
                     var isPaused = Boolean(video.paused && pWaits < 240);
-                    if (hasBuf && (retries < 24 || isPaused)) {
+                    var isSeeking = Boolean(video.seeking && sWaits < 40);
+                    if (hasBuf && (retries < 24 || isPaused || isSeeking)) {
                       if (video.readyState >= 2 && video.videoWidth > 0 && typeof onVideoDecoded === 'function') {
                         onVideoDecoded();
                       }
-                      return evictOldFramesIfNeeded(true).then(function () {
+                      if (isSeeking) {
+                        return new Promise(function (resolveDelay) {
+                          setTimeout(resolveDelay, 50);
+                        }).then(function () {
+                          if (mseDone || destroyed || isStale()) return;
+                          return appendChunkWithRetry(u8, retries, pWaits, sWaits + 1);
+                        });
+                      }
+                      return evictOldFramesIfNeeded(true).then(function (evicted) {
                         if (mseDone || destroyed || isStale()) return;
+                        var nextRetries = isPaused ? retries : retries + 1;
+                        var nextPWaits = isPaused ? pWaits + 1 : pWaits;
+                        if (evicted) {
+                          return appendChunkWithRetry(u8, nextRetries, nextPWaits, sWaits);
+                        }
                         // Wait for playhead progress even if nothing is safe to delete.
                         return new Promise(function (resolveDelay) {
                           setTimeout(resolveDelay, 250);
                         }).then(function () {
                           if (mseDone || destroyed || isStale()) return;
-                          return appendChunkWithRetry(u8, isPaused ? retries : retries + 1, isPaused ? pWaits + 1 : pWaits);
+                          return appendChunkWithRetry(u8, nextRetries, nextPWaits, sWaits);
                         });
                       });
                     }
@@ -6977,7 +7034,7 @@
         var wrapLoopOrAdvance = function () {
           if (state.cfg.rotationEnabled && state.cfg.rotationTrigger === 'videoEnd') {
             callHostRpc('playlist.step', { direction: 1, reason: 'videoEnd' });
-          } else if (video.__prismMseActive && video.__prismMseEvicted) {
+          } else if (isMseHeadEvicted(video)) {
             mountStageMedia(true);
           } else {
             try {
@@ -7111,11 +7168,19 @@
           failMount();
         };
 
-        var fallbackToPoster = function (reason) {
-          if (posterFallbackStarted || settledVid || destroyed || mountSeq !== state.mediaMountSeq) return;
+        var fallbackToPoster = function (reason, allowAfterSettle) {
+          if (posterFallbackStarted || destroyed || mountSeq !== state.mediaMountSeq || state.activeVideo !== video) return;
+          if (settledVid && !allowAfterSettle) return;
           state.degradeReason = String(reason || 'video-degraded');
           if (!(item && item.thumbUrl)) {
-            onVideoFailed();
+            if (settledVid) {
+              video.__prismPriming = false;
+              video.__prismMseLoading = false;
+              video.__prismMseActive = false;
+              failMount();
+            } else {
+              onVideoFailed();
+            }
             return;
           }
           posterFallbackStarted = true;
@@ -7127,6 +7192,15 @@
           clearTimeout(state.pendingMediaTimer);
           state.pendingMediaTimer = 0;
           if (state.activeVideo === video) state.activeVideo = null;
+          if (state.activeAudio && nextWrap.contains(state.activeAudio)) {
+            try {
+              state.activeAudio.pause();
+              state.activeAudio.removeAttribute('src');
+              state.activeAudio.load();
+            } catch (_) {}
+            if (state.activeAudio.parentNode) state.activeAudio.parentNode.removeChild(state.activeAudio);
+            state.activeAudio = null;
+          }
           try {
             video.pause();
             video.removeAttribute('src');
@@ -7141,6 +7215,7 @@
             video.__prismBlobUrl = '';
           }
           if (video.parentNode) video.parentNode.removeChild(video);
+          syncLifecycleTimers();
 
           var posterImg = doc.createElement('img');
           posterImg.className = 'agy-prism-media-el';
@@ -7210,7 +7285,7 @@
         };
 
         var onVideoError = function () {
-          if (settledVid || destroyed || mountSeq !== state.mediaMountSeq) return;
+          if (settledVid || destroyed || mountSeq !== state.mediaMountSeq || state.activeVideo !== video) return;
           if (allowPluginErrorFallback && !pluginFallbackUsed) {
             pluginFallbackUsed = true;
             settledVid = true;
@@ -7289,7 +7364,10 @@
               if (video.__prismMseActive) {
                 fallbackToPoster('mse-load-timeout');
               } else if (!mseQuotaFailed && mseFmp4Url && typeof W.MediaSource === 'function') {
-                mountMseStreamVideo(video, mseFmp4Url, nextWrap, isStaleVid, onVideoDecoded, fallbackToPoster, item);
+                mountMseStreamVideo(video, mseFmp4Url, nextWrap, isStaleVid, onVideoDecoded, function (reason) {
+                  if (reason === 'mse:mse-buffer-quota') mseQuotaFailed = true;
+                  fallbackToPoster(reason, true);
+                }, item);
               } else if (item && item.thumbUrl) {
                 fallbackToPoster('blob-fetch-timeout');
               } else {
@@ -7330,7 +7408,8 @@
             if (onMseDirectFail) {
               onMseDirectFail(reason);
             } else {
-              fallbackToPoster(reason);
+              if (reason === 'mse:mse-buffer-quota') mseQuotaFailed = true;
+              fallbackToPoster(reason, true);
             }
           }, item);
           syncMediaPlaybackState();
@@ -7349,7 +7428,10 @@
             var isMissingAsset = httpStatus === 404 || httpStatus === 403 || httpStatus === 410;
             if (!isMissingAsset) {
               if (!mseQuotaFailed && mseFmp4Url && typeof W.MediaSource === 'function') {
-                mountMseStreamVideo(video, mseFmp4Url, nextWrap, isStaleVid, onVideoDecoded, fallbackToPoster, item);
+                mountMseStreamVideo(video, mseFmp4Url, nextWrap, isStaleVid, onVideoDecoded, function (reason) {
+                  if (reason === 'mse:mse-buffer-quota') mseQuotaFailed = true;
+                  fallbackToPoster(reason, true);
+                }, item);
                 return;
               }
               if (item && item.thumbUrl) {
@@ -8001,7 +8083,7 @@
         }
         if (cfg.rotationEnabled && cfg.rotationTrigger === 'videoEnd') {
           callHostRpc('playlist.step', { direction: 1, reason: 'videoEnd' });
-        } else if (vid.__prismMseActive && vid.__prismMseEvicted) {
+        } else if (isMseHeadEvicted(vid)) {
           // Evicted MSE SourceBuffer has time 0 purged; remount fresh MediaSource stream instead of seeking 0!
           state.vidStallCount = 0;
           state.vidSeekStallCount = 0;

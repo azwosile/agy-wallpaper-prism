@@ -3746,20 +3746,27 @@ async function main() {
       return Buffer.concat([h, body]);
     };
     const hbFull = (type, ver, flags, ...parts) => hbBox(type, Buffer.from([ver, (flags >>> 16) & 255, (flags >>> 8) & 255, flags & 255]), ...parts);
-    const hbMoov = hbBox('moov',
+    const hbMoovWith = ({ hdlr = 'vide', trexFlags = 0x02000000, withElst = false } = {}) => hbBox('moov',
       hbFull('mvhd', 0, 0, hbU32(0, 0, 1000, 20000, 0x00010000, 0x0100, 0, 0, 0, 0, 0x00010000, 0, 0, 0, 0, 0, 0, 0, 2)),
-      hbBox('mvex', hbFull('trex', 0, 0, hbU32(1, 1, 0, 0, 0x02000000))),
+      hbBox('mvex', hbFull('trex', 0, 0, hbU32(1, 1, 0, 0, trexFlags))),
       hbBox('trak',
         hbFull('tkhd', 0, 3, hbU32(0, 0, 1, 0, 20000, 0, 0, 1, 0, 0, 0, 0x00010000, 0, 0, 0, 0, 0x00010000, 0, 0, 0, 0)),
+        ...(withElst ? [hbBox('edts', hbFull('elst', 0, 0, hbU32(1, 1000, 0, 0x00010000)))] : []),
         hbBox('mdia',
           hbFull('mdhd', 0, 0, hbU32(0, 0, 1000, 20000)),
-          hbFull('hdlr', 0, 0, hbU32(0), 'vide', Buffer.alloc(12)),
-          hbFull('minf', 0, 0, hbBox('stbl', hbFull('stsd', 0, 0, hbU32(0)))))));
+          hbFull('hdlr', 0, 0, hbU32(0), hdlr, Buffer.alloc(12)),
+          hbBox('minf', hbBox('stbl', hbFull('stsd', 0, 0, hbU32(0)))))));
+    const hbMoov = hbMoovWith();
     const hbMoof = (dts, cts = 0, flags = 0x02000000, wide = false) => hbBox('moof',
       hbBox('traf',
         hbFull('tfhd', 0, 32, hbU32(1, flags)),
         hbFull('tfdt', wide ? 1 : 0, 0, wide ? hbU32(0, dts) : hbU32(dts)),
         hbFull('trun', cts < 0 ? 1 : 0, 0x000800, hbU32(1, cts))));
+    const hbFfmpegMoof = (dts, cts = 66, firstFlags = 0x02000000, sampleCount = 60) => hbBox('moof',
+      hbBox('traf',
+        hbFull('tfhd', 0, 0x020038, hbU32(1, 33, 4096, 0x01010000)),
+        hbFull('tfdt', 0, 0, hbU32(dts)),
+        hbFull('trun', 0, 0x000a05, hbU32(sampleCount, 128, firstFlags, 4096, cts), Buffer.alloc(Math.max(0, sampleCount - 1) * 8))));
     const hbBuildChunk = (i) => {
       const head = Buffer.concat(i === 0 ? [hbMoov, hbMoof(0)] : [hbMoof(i * 2000)]);
       const chunk = Buffer.alloc(16 * 1024 * 1024);
@@ -3773,7 +3780,7 @@ async function main() {
     // Test the scanner with the timestamps from the long-GOP regression. Feed
     // arbitrarily split metadata, a negative composition offset and a non-RAP.
     const scannerStart = wallInjectSrc.indexOf('  function createMseKeyframeIndex()');
-    const scannerEnd = wallInjectSrc.indexOf('  // Streaming MediaSource', scannerStart);
+    const scannerEnd = wallInjectSrc.indexOf('  function mountMseStreamVideo(', scannerStart);
     assert.ok(scannerStart >= 0 && scannerEnd > scannerStart, 'Expected the fMP4 keyframe scanner');
     const newIndex = vm.runInNewContext(wallInjectSrc.slice(scannerStart, scannerEnd) + '\ncreateMseKeyframeIndex;');
     const index = newIndex();
@@ -3785,6 +3792,152 @@ async function main() {
     assert.equal(index.cutoff(9.9, 4.217, 13.4), 0, 'Do not cut without a confirmed RAP before the desired boundary');
     index.append(Buffer.alloc(8), 0.01);
     assert.equal(index.cutoff(13.4 - 2, 4.217, 13.4), 0, 'Invalid metadata must not fall back to seconds-only eviction');
+
+    // Unit regressions: real FFmpeg box layout, trun 0x400, trex fallback, reserved sample_depends_on=3,
+    // non-negative cutoff(0.5, 0, 3.0)===0, tfdt v1 safe-int, edts/elst & non-vide & non-monotonic fail-closed,
+    // 64-bit size===1 mdat across chunk split, sampleCount=0xffffffff O(1), >256 child boxes & >2048 rollover.
+    {
+      const ffIdx = newIndex();
+      ffIdx.append(Buffer.concat([
+        hbMoovWith({ trexFlags: 0x00000000 }),
+        hbFfmpegMoof(0, 66, 0x02000000, 60),
+        hbFfmpegMoof(2000, 66, 0x01010000, 60), // non-sync first_sample_flags skipped
+        hbFfmpegMoof(4000, 66, 0x02000000, 60),
+      ]), 0);
+      assert.ok(Math.abs(ffIdx.cutoff(4.5, 0, 6.0) - 4.065) < 1e-6, 'Real FFmpeg tfhd(0x020038)+trun(0x000a05) RAP cutoff mismatch');
+      assert.equal(ffIdx.cutoff(3.0, 0, 6.0), 0.065, 'Non-sync FFmpeg fragment at 2s must be skipped, falling back to 0.066s RAP');
+
+      // trun per-sample 0x400 sample_flags override (sync & non-sync)
+      const sFlagsIdx = newIndex();
+      sFlagsIdx.append(Buffer.concat([
+        hbMoovWith({ trexFlags: 0x01010000 }),
+        hbBox('moof', hbBox('traf',
+          hbFull('tfhd', 0, 0x20, hbU32(1, 0x01010000)),
+          hbFull('tfdt', 0, 0, hbU32(2000)),
+          hbFull('trun', 0, 0x0400, hbU32(1, 0x02000000)))),
+        hbBox('moof', hbBox('traf',
+          hbFull('tfhd', 0, 0x20, hbU32(1, 0x02000000)),
+          hbFull('tfdt', 0, 0, hbU32(4000)),
+          hbFull('trun', 0, 0x0400, hbU32(1, 0x01010000)))),
+      ]), 0);
+      assert.ok(Math.abs(sFlagsIdx.cutoff(5.0, 0, 6.0) - 1.999) < 1e-6, 'trun 0x400 per-sample flags override mismatch');
+
+      // trex fallback (sync vs non-sync)
+      const trexSync = newIndex();
+      trexSync.append(Buffer.concat([
+        hbMoovWith({ trexFlags: 0x02000000 }),
+        hbBox('moof', hbBox('traf', hbFull('tfhd', 0, 0, hbU32(1)), hbFull('tfdt', 0, 0, hbU32(3000)), hbFull('trun', 0, 0, hbU32(1)))),
+      ]), 0);
+      assert.ok(Math.abs(trexSync.cutoff(4.0, 0, 5.0) - 2.999) < 1e-6, 'trex sync fallback must index RAP');
+      const trexNonSync = newIndex();
+      trexNonSync.append(Buffer.concat([
+        hbMoovWith({ trexFlags: 0x01010000 }),
+        hbBox('moof', hbBox('traf', hbFull('tfhd', 0, 0, hbU32(1)), hbFull('tfdt', 0, 0, hbU32(3000)), hbFull('trun', 0, 0, hbU32(1)))),
+      ]), 0);
+      assert.equal(trexNonSync.cutoff(4.0, 0, 5.0), 0, 'trex non-sync fallback must skip non-RAP');
+
+      // sample_depends_on === 3 (reserved) rejected & cutoff(0.5, 0, 3.0) === 0 (never -0.001)
+      const depIdx = newIndex();
+      depIdx.append(Buffer.concat([
+        hbMoov,
+        hbMoof(0, 0, 0x02000000),
+        hbMoof(2000, 0, 0x03000000), // reserved sample_depends_on === 3
+        hbMoof(4000, 0, 0x01000000), // sample_depends_on === 1
+      ]), 0);
+      assert.equal(depIdx.cutoff(0.5, 0, 3.0), 0, 'cutoff() must return 0 (never negative -0.001) when points[0] === 0');
+      assert.equal(depIdx.cutoff(5.0, 0, 6.0), 0, 'Reserved sample_depends_on===3 and depends===1 must be rejected');
+
+      // tfdt v1 unsafe integer (2^53+1 rounded to 2^53) + negative trun v1 CTS must be rejected
+      const wideIdx = newIndex();
+      wideIdx.append(Buffer.concat([
+        hbMoov,
+        hbBox('moof', hbBox('traf',
+          hbFull('tfhd', 0, 0x20, hbU32(1, 0x02000000)),
+          hbFull('tfdt', 1, 0, hbU32(0x00200000, 1)),
+          hbFull('trun', 1, 0x0800, hbU32(1, -100)))),
+      ]), 0);
+      assert.equal(wideIdx.cutoff(Number.MAX_SAFE_INTEGER, 0, Number.MAX_SAFE_INTEGER), 0, 'Unsafe tfdt v1 integer must be rejected');
+
+      // edts/elst, non-vide first track, and duplicate/non-monotonic PTS fail closed
+      const elstIdx = newIndex();
+      elstIdx.append(Buffer.concat([hbMoovWith({ withElst: true }), hbMoof(2000)]), 0);
+      assert.equal(elstIdx.cutoff(3.0, 0, 4.0), 0, 'edts/elst must fail closed');
+      const audIdx = newIndex();
+      audIdx.append(Buffer.concat([hbMoovWith({ hdlr: 'soun' }), hbMoof(2000)]), 0);
+      assert.equal(audIdx.cutoff(3.0, 0, 4.0), 0, 'Non-vide first track must fail closed');
+      const dupIdx = newIndex();
+      dupIdx.append(Buffer.concat([hbMoov, hbMoof(2000), hbMoof(2000)]), 0);
+      assert.equal(dupIdx.cutoff(3.0, 0, 4.0), 0, 'Duplicate/non-monotonic PTS must fail closed');
+
+      // 64-bit size===1 mdat split across byte 8 of its 16B header + overflow / size===0 / >512KiB / truncated inner / >256 child boxes
+      const mdat64 = Buffer.concat([hbU32(1), Buffer.from('mdat', 'latin1'), hbU32(0, 24), Buffer.alloc(8)]);
+      const stream64 = Buffer.concat([hbMoov, hbMoof(0), mdat64, hbMoof(4000)]);
+      const splitAt = hbMoov.length + hbMoof(0).length + 8;
+      const idx64 = newIndex();
+      idx64.append(stream64.subarray(0, splitAt), 0);
+      idx64.append(stream64.subarray(splitAt), 0);
+      assert.ok(Math.abs(idx64.cutoff(4.5, 0, 6.0) - 3.999) < 1e-6, '64-bit size===1 mdat split across chunk boundary must parse cleanly');
+
+      const bad64 = newIndex();
+      bad64.append(Buffer.concat([hbMoov, hbMoof(2000), hbU32(1), Buffer.from('mdat', 'latin1'), hbU32(0xffffffff, 0xffffffff)]), 0);
+      assert.equal(bad64.cutoff(3.0, 0, 4.0), 0, '64-bit largesize overflow must fail closed');
+      const badZero = newIndex();
+      badZero.append(Buffer.concat([hbMoov, hbMoof(2000), hbU32(0), Buffer.from('mdat', 'latin1')]), 0);
+      assert.equal(badZero.cutoff(3.0, 0, 4.0), 0, 'size===0 box must fail closed');
+      const badBig = newIndex();
+      badBig.append(Buffer.concat([hbMoov, hbMoof(2000), hbU32(512 * 1024 + 9), Buffer.from('moof', 'latin1')]), 0);
+      assert.equal(badBig.cutoff(3.0, 0, 4.0), 0, '>512 KiB moof must fail closed');
+      const badTrunc16 = newIndex();
+      badTrunc16.append(hbBox('moov', Buffer.concat([hbU32(1), Buffer.from('trak', 'latin1'), hbU32(0)])), 0);
+      assert.equal(badTrunc16.cutoff(3.0, 0, 4.0), 0, 'Truncated 12B size===1 inner box must fail closed');
+      const manyFree = Array.from({ length: 260 }, () => hbBox('free'));
+      const badMany = newIndex();
+      badMany.append(Buffer.concat([hbMoov, hbMoof(2000), hbBox('moof', hbBox('traf', ...manyFree))]), 0);
+      assert.equal(badMany.cutoff(3.0, 0, 4.0), 0, '>256 inner boxes in container must fail closed');
+
+      // sampleCount = 0xffffffff O(1) DoS check
+      const tDos0 = Date.now();
+      const dosIdx = newIndex();
+      dosIdx.append(Buffer.concat([
+        hbMoov,
+        hbBox('moof', hbBox('traf',
+          hbFull('tfhd', 0, 0x20, hbU32(1, 0x01010000)),
+          hbFull('tfdt', 0, 0, hbU32(2000)),
+          hbFull('trun', 0, 0x000004, hbU32(0xffffffff, 0x02000000)))),
+      ]), 0);
+      assert.ok(Date.now() - tDos0 < 100, 'trun sampleCount=0xffffffff must run in O(1)');
+      assert.ok(Math.abs(dosIdx.cutoff(3.0, 0, 4.0) - 1.999) < 1e-6, 'trun sampleCount=0xffffffff must still index sample #0 RAP');
+
+      // >2048 keyframes rollover check
+      const rollIdx = newIndex();
+      rollIdx.append(hbMoov, 0);
+      for (let k = 0; k < 2100; k += 1) rollIdx.append(hbMoof(k * 2000), 0);
+      assert.equal(rollIdx.cutoff(10, 0, 20), 0, 'Oldest keyframes beyond 2048 window must roll off');
+      assert.ok(Math.abs(rollIdx.cutoff(4196.5, 4190, 4198) - 4195.999) < 1e-6, 'Latest keyframe after >2048 rollover must remain exact');
+
+      // Real FFmpeg fMP4 integration check (guarded by ffmpeg presence, matching fixtures-builder.mjs)
+      let realFmp4 = null;
+      try {
+        realFmp4 = execFileSync(
+          'ffmpeg',
+          [
+            '-nostdin', '-hide_banner', '-loglevel', 'error',
+            '-f', 'lavfi', '-i', 'color=c=black:s=160x90:r=30:d=6',
+            '-c:v', 'libx264', '-g', '60', '-keyint_min', '60', '-sc_threshold', '0', '-bf', '2', '-pix_fmt', 'yuv420p',
+            '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1',
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000, maxBuffer: 8 * 1024 * 1024 },
+        );
+      } catch {}
+      if (realFmp4 && realFmp4.length > 512) {
+        const realIdx = newIndex();
+        for (let off = 0; off < realFmp4.length; off += 137) realIdx.append(realFmp4.subarray(off, off + 137), 0);
+        const realCut2 = realIdx.cutoff(2.5, 0, 5.0);
+        const realCut4 = realIdx.cutoff(4.5, 0, 5.5);
+        assert.ok(realCut2 > 1.9 && realCut2 < 2.2, `Real FFmpeg fMP4 expected ~2s RAP cutoff, got ${realCut2}`);
+        assert.ok(realCut4 > 3.9 && realCut4 < 4.2, `Real FFmpeg fMP4 expected ~4s RAP cutoff, got ${realCut4}`);
+      }
+    }
     const hbRapTimes = []; // confirmed RAP presentation times from successful appends
     const hbUnsafeRemoves = [];
     const createdVids = [];
@@ -4270,6 +4423,7 @@ async function main() {
       mseHook.bufLen = 0;
       mseHook.bufStart = 0;
       mseHook.bufEnd = 0;
+      hbRapTimes.length = 0;
       hbBufferedBytes = 0;
       assert.equal(hbVid.__prismMseEvicted, true, 'Expected __prismMseEvicted = true after rolling eviction');
       hbVid.dispatchEvent({ type: 'ended' });
@@ -4283,7 +4437,553 @@ async function main() {
       assert.notEqual(remountedVid, hbVid, 'Expected fresh <video> mounted for evicted MSE loop remount');
       assert.equal(prismHb.status().wallpaperReady, true, 'Remounted MSE loop video did not reach wallpaperReady');
       assert.equal(prismHb.status().videoTransport, 'mse', `Expected videoTransport="mse" after loop remount, got ${prismHb.status().videoTransport}`);
-      return `QuotaExceededError(<2s) recovered + ${hbEvictions.length} early evictions (<12s) + ${hbAppendedChunks} chunks + non-blanking loop remount verified`;
+
+      // Hardened MSE state-machine VM regressions (4s long-GOP, urgent 2s/0.1s relaxation, sb.mode fail-closed,
+      // Blocker #1 curT===buffered.end, Blocker #2 mid-stream Call Site 3 poster fallback, SF#2 discontiguous ranges,
+      // SF#3 immediate retry & bounded video.seeking wait, SF#4 stale onVideoError + mseQuotaFailed non-reentry, SF#5 GC loop remount)
+      const makeSmallChunk = (head, payloadBytes = 4096) => {
+        const mdat = Buffer.alloc(8 + payloadBytes);
+        mdat.writeUInt32BE(mdat.length, 0);
+        mdat.write('mdat', 4, 'latin1');
+        return Buffer.concat([head, mdat]);
+      };
+      const runMseScenario = async (opts) => {
+        const scVids = [];
+        const scFetches = [];
+        const scRemoves = [];
+        const scTimers = new Set();
+        let scBlobSeq = 0;
+        const scRoot = new HbMockNode('HTML');
+        const scHead = new HbMockNode('HEAD');
+        const scBody = new HbMockNode('BODY');
+        scRoot.appendChild(scHead);
+        scRoot.appendChild(scBody);
+        const scDoc = {
+          documentElement: scRoot, head: scHead, body: scBody, hidden: false, fullscreenElement: null, activeElement: scBody,
+          hasFocus: () => true,
+          createElement(tag) {
+            const node = new HbMockNode(tag);
+            Object.defineProperty(node, 'isConnected', {
+              get() { let c = this; while (c) { if (c === scRoot) return true; c = c.parentNode; } return false; },
+            });
+            if (node.tagName === 'VIDEO') {
+              scVids.push(node);
+              node.seeking = false;
+              node.buffered = { length: 0, start: () => 0, end: () => 0 };
+              node.load = () => { node.loadCalled += 1; if (opts.onVideoLoad) opts.onVideoLoad(node, scVids); };
+            }
+            return node;
+          },
+          createDocumentFragment: () => new HbMockNode('FRAGMENT'),
+          getElementById: (id) => scRoot.querySelector(`#${id}`),
+          querySelector: (sel) => scRoot.querySelector(sel),
+          querySelectorAll: (sel) => scRoot.querySelectorAll(sel),
+          addEventListener: (t, fn) => scRoot.addEventListener(t, fn),
+          removeEventListener: (t, fn) => scRoot.removeEventListener(t, fn),
+          dispatchEvent: (e) => scRoot.dispatchEvent(e),
+        };
+        class ScMediaSource {
+          static isTypeSupported(m) { return String(m || '').includes('video/mp4'); }
+          constructor() { this.readyState = 'closed'; this._listeners = new Map(); this._video = null; }
+          addEventListener(t, fn) { const a = this._listeners.get(t) || []; a.push(fn); this._listeners.set(t, a); }
+          removeEventListener(t, fn) { const a = this._listeners.get(t); if (a) { const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); } }
+          _openFor(v) {
+            this._video = v;
+            queueMicrotask(() => {
+              this.readyState = 'open';
+              for (const fn of (this._listeners.get('sourceopen') || []).slice()) fn({ type: 'sourceopen' });
+            });
+          }
+          addSourceBuffer() {
+            const ms = this;
+            const sbl = new Map();
+            const sb = {
+              updating: false,
+              mode: opts.sbMode || 'segments',
+              timestampOffset: 0,
+              buffered: {
+                get length() { return opts.getRanges().length; },
+                start: (i) => opts.getRanges()[i][0],
+                end: (i) => opts.getRanges()[i][1],
+              },
+              addEventListener(t, fn) { const a = sbl.get(t) || []; a.push(fn); sbl.set(t, a); },
+              removeEventListener(t, fn) { const a = sbl.get(t); if (a) { const i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); } },
+              appendBuffer(c) {
+                const u8 = c instanceof Uint8Array ? c : new Uint8Array(c);
+                opts.onAppend(u8, ms._video, sb);
+                sb.updating = true;
+                queueMicrotask(() => {
+                  sb.updating = false;
+                  if (!opts.suppressDecode && ms._video && ms._video.readyState < 4) {
+                    ms._video.readyState = 4;
+                    ms._video.videoWidth = 1920;
+                    ms._video.videoHeight = 1080;
+                    ms._video.dispatchEvent({ type: 'loadeddata' });
+                    ms._video.dispatchEvent({ type: 'canplay' });
+                  }
+                  for (const fn of (sbl.get('updateend') || []).slice()) fn({ type: 'updateend' });
+                });
+              },
+              remove(s, e) {
+                scRemoves.push({ start: s, end: e, curT: ms._video?.currentTime });
+                if (opts.onRemove) opts.onRemove(s, e, ms._video, sb);
+                sb.updating = true;
+                queueMicrotask(() => {
+                  sb.updating = false;
+                  for (const fn of (sbl.get('updateend') || []).slice()) fn({ type: 'updateend' });
+                });
+              },
+            };
+            if (ms._video) ms._video.buffered = sb.buffered;
+            return sb;
+          }
+          endOfStream() { this.readyState = 'ended'; }
+        }
+        const scURL = {
+          createObjectURL(obj) {
+            const u = `blob:https://127.0.0.1:62133/prism-sc-${++scBlobSeq}`;
+            if (obj instanceof ScMediaSource) mediaSourceByUrl.set(u, obj);
+            return u;
+          },
+          revokeObjectURL(u) { mediaSourceByUrl.delete(String(u)); },
+        };
+        const scSetTimeout = (fn, ms) => {
+          const delay = opts.timeScale ? Math.max(1, Math.round(ms / opts.timeScale)) : ms;
+          const id = setTimeout(() => { scTimers.delete(id); fn(); }, delay);
+          scTimers.add(id);
+          return id;
+        };
+        const scClearTimeout = (id) => { scTimers.delete(id); clearTimeout(id); };
+        const pngRes = () => ({ ok: true, status: 200, headers: { get: () => 'image/png' }, blob: async () => new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])]) });
+        const scFetch = async (url, init) => {
+          const u = String(url || '');
+          scFetches.push(u);
+          if (opts.fetch) return opts.fetch(u, init, pngRes);
+          if (u.includes('/mse-fmp4/')) {
+            const list = typeof opts.chunks === 'function' ? opts.chunks() : opts.chunks;
+            let ci = 0;
+            return {
+              ok: true, status: 200,
+              headers: { get: (k) => (String(k).toLowerCase() === 'x-prism-mse-mime' ? 'video/mp4; codecs="avc1.640028"' : null) },
+              body: { getReader: () => ({ async read() { return ci < list.length ? { done: false, value: list[ci++] } : { done: true }; }, async cancel() {} }) },
+            };
+          }
+          if (u.includes('/preview/')) return pngRes();
+          return { ok: false, status: 503, headers: { get: () => null }, blob: async () => new Blob([]) };
+        };
+        const scWin = {
+          document: scDoc, location: { protocol: 'https:', origin: 'https://127.0.0.1:62133', href: 'https://127.0.0.1:62133/' },
+          innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1, fetch: scFetch, URL: scURL,
+          Image: function () { return scDoc.createElement('IMG'); }, MediaSource: ScMediaSource, AbortController, Blob, Date,
+          Event: class { constructor(t) { this.type = t; } },
+          setTimeout: scSetTimeout, clearTimeout: scClearTimeout, setInterval: () => 0, clearInterval: () => {},
+          requestAnimationFrame: (cb) => scSetTimeout(() => cb(Date.now()), 16), cancelAnimationFrame: scClearTimeout,
+          getComputedStyle: () => ({ backgroundColor: 'rgb(7, 7, 8)', getPropertyValue: () => '' }),
+          matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+          navigator: {}, __agyPrismCall: () => Promise.resolve({ ok: true, skinEnabled: true, config: {} }),
+          addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+        };
+        scWin.window = scWin; scWin.top = scWin;
+        const scCtx = vm.createContext({
+          window: scWin, document: scDoc, location: scWin.location, URL: scURL, Image: scWin.Image,
+          MediaSource: ScMediaSource, Blob, AbortController, Date, Uint8Array, Event: scWin.Event,
+          setTimeout: scSetTimeout, clearTimeout: scClearTimeout, setInterval: scWin.setInterval, clearInterval: scWin.clearInterval,
+          requestAnimationFrame: scWin.requestAnimationFrame, cancelAnimationFrame: scWin.cancelAnimationFrame, getComputedStyle: scWin.getComputedStyle,
+        });
+        vm.runInContext(wallInjectSrc, scCtx, { filename: 'wallpaper-inject.js' });
+        const scPrism = scWin.__agyPrism;
+        try {
+          scPrism.applyPayload({
+            skinEnabled: true,
+            config: { switchTransition: 'cut', muted: true },
+            activeItem: opts.item,
+          });
+          return await opts.verify({ prism: scPrism, doc: scDoc, vids: scVids, fetches: scFetches, removes: scRemoves });
+        } finally {
+          scPrism.destroy();
+          for (const id of scTimers) clearTimeout(id);
+        }
+      };
+
+      const waitUntil = async (pred, maxMs = 1800) => {
+        const deadline = Date.now() + maxMs;
+        while (Date.now() < deadline) {
+          if (pred()) return true;
+          await sleep(15);
+        }
+        return Boolean(pred());
+      };
+
+      // (1) Long-GOP (4s > 2.5s reserve) VM regression: applied MUST stay strictly < currentTime
+      {
+        const gopRaps = [];
+        const gopUnsafe = [];
+        let gopRanges = [];
+        let gopBytes = 0;
+        const gopChunks = Array.from({ length: 6 }, (_, i) => {
+          const head = Buffer.concat(i === 0 ? [hbMoovWith({ trexFlags: 0 }), hbFfmpegMoof(0, 0)] : [hbFfmpegMoof(i * 4000, 0)]);
+          return makeSmallChunk(head, 16 * 1024 * 1024 - head.length - 8);
+        });
+        await runMseScenario({
+          timeScale: 20,
+          chunks: gopChunks,
+          item: { id: 'vid-4s-gop', kind: 'video', fileSize: 200e6, durationSec: 24, mediaUrl: 'http://127.0.0.1:49152/media/4s', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/4s', thumbUrl: 'http://127.0.0.1:49152/preview/4s.png' },
+          getRanges: () => gopRanges,
+          onAppend(u8) {
+            if (gopBytes + u8.byteLength > 100 * 1024 * 1024) throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' });
+            const endPrev = gopRanges.length ? gopRanges[0][1] : 0;
+            gopRaps.push(endPrev);
+            gopRanges = [[gopRanges.length ? gopRanges[0][0] : 0, endPrev + 4]];
+            gopBytes += u8.byteLength;
+          },
+          onRemove(_s, end, vid) {
+            const applied = gopRaps.find((t) => t >= end - 1e-6) ?? gopRanges[0][1];
+            if (applied >= vid.currentTime || !gopRaps.some((t) => Math.abs(t - end - 0.001) < 1e-6)) {
+              gopUnsafe.push({ end, applied, curT: vid.currentTime });
+            }
+            const span = Math.max(0.01, gopRanges[0][1] - gopRanges[0][0]);
+            gopBytes = Math.max(0, Math.round(gopBytes * (1 - Math.max(0, Math.min(1, (applied - gopRanges[0][0]) / span)))));
+            gopRanges = [[Math.max(gopRanges[0][0], applied), gopRanges[0][1]]];
+          },
+          async verify({ vids, removes }) {
+            await waitUntil(() => vids.length >= 1 && gopRaps.length >= 2);
+            const v = vids[0];
+            for (const tPos of [5.0, 9.0, 11.0, 13.0]) {
+              v.currentTime = tPos;
+              await sleep(45);
+            }
+            await waitUntil(() => removes.length >= 1, 1000);
+            assert.ok(removes.length >= 1, 'Long-GOP 4s stream must still evict cleanly');
+            assert.deepEqual(gopUnsafe, [], `Long-GOP 4s removal crossed into active GOP: ${JSON.stringify(gopUnsafe)}`);
+          },
+        });
+      }
+
+      // (2) Urgent 2s eviction at curT=4.2 (kills MUT_I) & sb.mode!=='segments' fail-closed (kills MUT_H)
+      {
+        let uRanges = [];
+        let uAppended = 0;
+        let uQuota = false;
+        const uChunks = [makeSmallChunk(Buffer.concat([hbMoov, hbMoof(0)])), makeSmallChunk(hbMoof(2000)), makeSmallChunk(hbMoof(4000))];
+        await runMseScenario({
+          timeScale: 50,
+          chunks: uChunks,
+          item: { id: 'vid-urg2', kind: 'video', fileSize: 200e6, durationSec: 20, mediaUrl: 'http://127.0.0.1:49152/media/u2', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/u2', thumbUrl: 'http://127.0.0.1:49152/preview/u2.png' },
+          getRanges: () => uRanges,
+          onAppend(_u8, vid) {
+            if (uAppended === 2) {
+              vid.currentTime = 4.2;
+              if (!uQuota || uRanges[0][0] === 0) { uQuota = true; throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' }); }
+            }
+            uAppended += 1;
+            if (uAppended === 1) { uRanges = [[0, 2]]; vid.currentTime = 1.0; }
+            else if (uAppended === 2) { uRanges = [[0, 4.5]]; vid.currentTime = 4.2; }
+            else { uRanges = [[2, 6.5]]; }
+          },
+          onRemove(_s, e) { uRanges = [[Math.ceil(e), 4.5]]; },
+          async verify({ prism, removes }) {
+            await waitUntil(() => uAppended === 3);
+            assert.ok(removes.some((r) => Math.abs(r.end - 1.999) < 1e-6), `Expected urgent 2s cutoff 1.999 at curT=4.2, got ${JSON.stringify(removes)}`);
+            assert.equal(uAppended, 3, 'Urgent 2s eviction must recover and append chunk 3');
+            assert.equal(prism.status().videoTransport, 'mse');
+          },
+        });
+
+        let seqRanges = [];
+        let seqAppended = 0;
+        await runMseScenario({
+          timeScale: 50,
+          sbMode: 'sequence',
+          chunks: uChunks,
+          item: { id: 'vid-seq', kind: 'video', fileSize: 50e6, durationSec: 20, mediaUrl: 'http://127.0.0.1:49152/media/seq', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/seq', thumbUrl: 'http://127.0.0.1:49152/preview/seq.png' },
+          getRanges: () => seqRanges,
+          onAppend(_u8, vid) {
+            if (seqAppended === 2) { vid.currentTime = 4.2; throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' }); }
+            seqAppended += 1;
+            seqRanges = seqAppended === 1 ? [[0, 2]] : [[0, 4.5]];
+            vid.currentTime = seqAppended === 1 ? 1.0 : 4.2;
+          },
+          async verify({ prism, removes }) {
+            await waitUntil(() => prism.status().degradedToPoster === true);
+            assert.equal(removes.length, 0, 'sb.mode!=="segments" must stay fail-closed with 0 removals');
+            assert.equal(prism.status().degradedToPoster, true, 'sb.mode!=="segments" quota exhaustion must degrade cleanly');
+            assert.equal(prism.status().degradeReason, 'mse:mse-buffer-quota');
+          },
+        });
+      }
+
+      // (3) Blocker #1: curT === buffered.end(0) under QuotaExceededError must evict & recover
+      {
+        let b1Ranges = [];
+        let b1Appended = 0;
+        let b1Quota = false;
+        const b1Chunks = [makeSmallChunk(Buffer.concat([hbMoov, hbMoof(0)])), makeSmallChunk(hbMoof(6000)), makeSmallChunk(hbMoof(8000))];
+        await runMseScenario({
+          timeScale: 50,
+          chunks: b1Chunks,
+          item: { id: 'vid-b1', kind: 'video', fileSize: 200e6, durationSec: 20, mediaUrl: 'http://127.0.0.1:49152/media/b1', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/b1', thumbUrl: 'http://127.0.0.1:49152/preview/b1.png' },
+          getRanges: () => b1Ranges,
+          onAppend(_u8, vid) {
+            if (b1Appended === 2) {
+              vid.currentTime = 8.0; // exact buffered.end(0)
+              if (!b1Quota || b1Ranges[0][0] === 0) { b1Quota = true; throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' }); }
+            }
+            b1Appended += 1;
+            if (b1Appended === 1) { b1Ranges = [[0, 6.0]]; vid.currentTime = 4.0; }
+            else if (b1Appended === 2) { b1Ranges = [[0, 8.0]]; vid.currentTime = 8.0; }
+            else { b1Ranges = [[6.0, 10.0]]; }
+          },
+          onRemove(_s, e) { b1Ranges = [[Math.ceil(e), 8.0]]; },
+          async verify({ prism, removes }) {
+            await waitUntil(() => b1Appended === 3);
+            assert.ok(removes.some((r) => Math.abs(r.end - 5.999) < 1e-6), `Blocker #1: expected 5.999 eviction at curT===buffered.end, got ${JSON.stringify(removes)}`);
+            assert.equal(b1Appended, 3, 'Blocker #1: stream must recover after curT===buffered.end eviction');
+            assert.equal(prism.status().videoTransport, 'mse');
+            assert.equal(prism.status().degradedToPoster, false);
+          },
+        });
+      }
+
+      // (4) Blocker #2: Call Site 3 (blob 503 -> MSE, settledVid===true) mid-stream mse-buffer-quota degrades cleanly to poster
+      {
+        let b2Ranges = [];
+        let b2Appended = 0;
+        const b2Chunks = [makeSmallChunk(Buffer.concat([hbMoovWith({ withElst: true }), hbMoof(0)])), makeSmallChunk(hbMoof(2000))];
+        await runMseScenario({
+          timeScale: 50,
+          chunks: b2Chunks,
+          item: { id: 'vid-b2', kind: 'video', fileSize: 50e6, durationSec: 20, mediaUrl: 'http://127.0.0.1:49152/media/b2', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/b2', thumbUrl: 'http://127.0.0.1:49152/preview/b2.png' },
+          getRanges: () => b2Ranges,
+          onAppend() {
+            if (b2Appended === 0) { b2Appended += 1; b2Ranges = [[0, 2.0]]; return; }
+            throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' });
+          },
+          async verify({ prism, doc, vids }) {
+            await waitUntil(() => prism.status().degradedToPoster === true && doc.getElementById('agy-prism-stage').querySelectorAll('img').length === 1);
+            const st = prism.status();
+            assert.equal(st.degradedToPoster, true, 'Blocker #2: mid-stream Call Site 3 quota failure must degrade to poster even when settledVid===true');
+            assert.equal(st.degradeReason, 'mse:mse-buffer-quota');
+            assert.equal(st.videoTransport, 'none');
+            assert.equal(st.wallpaperReady, true);
+            assert.equal(vids[0].__prismMseActive, false, 'Blocker #2: failed <video> must synchronously clear __prismMseActive');
+            assert.equal(vids[0].isConnected, false, 'Blocker #2: failed <video> must be detached from DOM');
+            assert.equal(doc.getElementById('agy-prism-stage').querySelectorAll('img').length, 1, 'Blocker #2: static poster <img> must be mounted');
+          },
+        });
+      }
+
+      // (5) Should-Fix #1: 6s GOP urgent 2s -> 0.1s relaxation (curT=7.45 evicts RAP 6.0 at 5.999)
+      {
+        let sf1Ranges = [];
+        let sf1Appended = 0;
+        let sf1Quota = false;
+        const sf1Chunks = [makeSmallChunk(Buffer.concat([hbMoov, hbMoof(0)])), makeSmallChunk(hbMoof(6000)), makeSmallChunk(hbMoof(12000))];
+        await runMseScenario({
+          timeScale: 50,
+          chunks: sf1Chunks,
+          item: { id: 'vid-sf1', kind: 'video', fileSize: 200e6, durationSec: 20, mediaUrl: 'http://127.0.0.1:49152/media/sf1', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/sf1', thumbUrl: 'http://127.0.0.1:49152/preview/sf1.png' },
+          getRanges: () => sf1Ranges,
+          onAppend(_u8, vid) {
+            if (sf1Appended === 2) {
+              vid.currentTime = 7.45;
+              if (!sf1Quota || sf1Ranges[0][0] === 0) { sf1Quota = true; throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' }); }
+            }
+            sf1Appended += 1;
+            if (sf1Appended === 1) { sf1Ranges = [[0, 6.0]]; vid.currentTime = 4.0; }
+            else if (sf1Appended === 2) { sf1Ranges = [[0, 7.5]]; vid.currentTime = 7.45; }
+            else { sf1Ranges = [[6.0, 12.0]]; }
+          },
+          onRemove(_s, e) { sf1Ranges = [[Math.ceil(e), 7.5]]; },
+          async verify({ prism, removes }) {
+            await waitUntil(() => sf1Appended === 3);
+            assert.ok(removes.some((r) => Math.abs(r.end - 5.999) < 1e-6), `SF#1: expected relaxed 5.999 eviction for 6s GOP at curT=7.45, got ${JSON.stringify(removes)}`);
+            assert.equal(sf1Appended, 3);
+            assert.equal(prism.status().videoTransport, 'mse');
+          },
+        });
+      }
+
+      // (6) Should-Fix #2: Discontiguous buffered [[0, 10], [30, 32]] evicts stale [0, 10] without touching [30, 32]
+      {
+        let sf2Ranges = [];
+        let sf2Appended = 0;
+        let sf2Quota = false;
+        const sf2Chunks = [makeSmallChunk(Buffer.concat([hbMoov, hbMoof(0)])), makeSmallChunk(hbMoof(30000)), makeSmallChunk(hbMoof(32000))];
+        await runMseScenario({
+          timeScale: 50,
+          chunks: sf2Chunks,
+          item: { id: 'vid-sf2', kind: 'video', fileSize: 200e6, durationSec: 40, mediaUrl: 'http://127.0.0.1:49152/media/sf2', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/sf2', thumbUrl: 'http://127.0.0.1:49152/preview/sf2.png' },
+          getRanges: () => sf2Ranges,
+          onAppend(_u8, vid) {
+            if (sf2Appended === 2) {
+              vid.currentTime = 30.05; // urgentDesiredEnd=29.95 < rangeStart=30 -> ONLY activeIdx>0 gap cleanup evicts [0,10]
+              if (!sf2Quota || sf2Ranges.length > 1) { sf2Quota = true; throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' }); }
+            }
+            sf2Appended += 1;
+            if (sf2Appended === 1) { sf2Ranges = [[0, 10]]; vid.currentTime = 8.0; }
+            else if (sf2Appended === 2) { sf2Ranges = [[0, 10], [30, 32]]; vid.currentTime = 30.05; }
+            else { sf2Ranges = [[30, 34]]; }
+          },
+          onRemove(_s, e) { sf2Ranges = sf2Ranges.filter((r) => r[1] > e); },
+          async verify({ prism, removes }) {
+            await waitUntil(() => sf2Appended === 3);
+            assert.ok(removes.length >= 1 && removes[0].end >= 10 && removes[0].end < 30, `SF#2: expected stale [0,10] removal strictly <30, got ${JSON.stringify(removes)}`);
+            assert.equal(sf2Appended, 3);
+            assert.equal(prism.status().videoTransport, 'mse');
+          },
+        });
+      }
+
+      // (7) Should-Fix #3: No 250ms sleep after successful eviction + bounded video.seeking wait without burning retries
+      {
+        let sf3aRanges = [];
+        let sf3aAppended = 0;
+        let sf3aQuotaAt = 0;
+        let sf3aRetryAt = 0;
+        const sf3Chunks = [makeSmallChunk(Buffer.concat([hbMoov, hbMoof(0)])), makeSmallChunk(hbMoof(2000)), makeSmallChunk(hbMoof(4000))];
+        await runMseScenario({
+          chunks: sf3Chunks, // real-time (no timeScale) to prove <100ms retry (no 250ms sleep)
+          item: { id: 'vid-sf3a', kind: 'video', fileSize: 200e6, durationSec: 20, mediaUrl: 'http://127.0.0.1:49152/media/sf3a', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/sf3a', thumbUrl: 'http://127.0.0.1:49152/preview/sf3a.png' },
+          getRanges: () => sf3aRanges,
+          onAppend(_u8, vid) {
+            if (sf3aAppended === 2 && !sf3aQuotaAt) {
+              vid.currentTime = 4.5;
+              sf3aQuotaAt = Date.now();
+              throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' });
+            }
+            if (sf3aAppended === 2 && sf3aQuotaAt && !sf3aRetryAt) sf3aRetryAt = Date.now();
+            sf3aAppended += 1;
+            if (sf3aAppended === 1) { sf3aRanges = [[0, 2]]; vid.currentTime = 1.0; }
+            else if (sf3aAppended === 2) { sf3aRanges = [[0, 5]]; vid.currentTime = 4.5; }
+            else { sf3aRanges = [[2, 7]]; }
+          },
+          onRemove(_s, e) { sf3aRanges = [[Math.ceil(e), 5]]; },
+          async verify({ removes }) {
+            await waitUntil(() => sf3aRetryAt > 0);
+            assert.ok(removes.length >= 1, 'SF#3a: expected urgent eviction');
+            assert.ok(sf3aRetryAt >= sf3aQuotaAt && sf3aRetryAt - sf3aQuotaAt < 100, `SF#3a: retry after successful eviction must NOT sleep 250ms (took ${sf3aRetryAt - sf3aQuotaAt}ms)`);
+          },
+        });
+
+        let sf3bRanges = [];
+        let sf3bAppended = 0;
+        let sf3bHits = 0;
+        await runMseScenario({
+          timeScale: 50,
+          chunks: sf3Chunks,
+          item: { id: 'vid-sf3b', kind: 'video', fileSize: 200e6, durationSec: 20, mediaUrl: 'http://127.0.0.1:49152/media/sf3b', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/sf3b', thumbUrl: 'http://127.0.0.1:49152/preview/sf3b.png' },
+          getRanges: () => sf3bRanges,
+          onAppend(_u8, vid) {
+            if (sf3bAppended === 2) {
+              vid.currentTime = 4.5;
+              if (sf3bHits < 26) {
+                vid.seeking = sf3bHits < 25;
+                sf3bHits += 1;
+                throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' });
+              }
+              if (sf3bRanges[0][0] === 0) throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' });
+            }
+            sf3bAppended += 1;
+            if (sf3bAppended === 1) { sf3bRanges = [[0, 2]]; vid.currentTime = 1.0; }
+            else if (sf3bAppended === 2) { sf3bRanges = [[0, 5]]; vid.currentTime = 4.5; }
+            else { sf3bRanges = [[2, 7]]; }
+          },
+          onRemove(_s, e) { sf3bRanges = [[Math.ceil(e), 5]]; },
+          async verify({ prism, removes }) {
+            await waitUntil(() => sf3bAppended === 3);
+            assert.ok(removes.length >= 1, 'SF#3b: expected recovery eviction once video.seeking clears');
+            assert.equal(sf3bAppended, 3, 'SF#3b: video.seeking must NOT burn the 24 quota retries');
+            assert.equal(prism.status().videoTransport, 'mse');
+            assert.equal(prism.status().degradedToPoster, false);
+          },
+        });
+      }
+
+      // (8) Should-Fix #4 & mseQuotaFailed non-reentry (kills MUT_F): pre-decode onMseDirectFail async onVideoError
+      // must NOT abort runPluginProbeOrFallback(), and blob 503 must degrade directly to poster with mseFetches === 1
+      {
+        let sf4ProbeDone = false;
+        const sf4Chunks = [makeSmallChunk(Buffer.concat([hbMoov, hbMoof(0)]))];
+        await runMseScenario({
+          timeScale: 10,
+          suppressDecode: true,
+          item: { id: 'vid-sf4', kind: 'video', fileSize: 200e6, durationSec: 20, mediaUrl: 'http://127.0.0.1:49152/media/sf4', pluginMediaUrl: 'plugin://test-sf4/media', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/sf4', thumbUrl: 'http://127.0.0.1:49152/preview/sf4.png' },
+          getRanges: () => [],
+          onAppend() { throw Object.assign(new Error('QuotaExceededError'), { name: 'QuotaExceededError' }); },
+          onVideoLoad(v, allVids) {
+            if (v === allVids[0]) queueMicrotask(() => v.dispatchEvent({ type: 'error' }));
+          },
+          async fetch(u, _init, pngRes) {
+            if (u.includes('/mse-fmp4/')) {
+              let ci = 0;
+              return {
+                ok: true, status: 200,
+                headers: { get: (k) => (String(k).toLowerCase() === 'x-prism-mse-mime' ? 'video/mp4; codecs="avc1.640028"' : null) },
+                body: { getReader: () => ({ async read() { return ci < sf4Chunks.length ? { done: false, value: sf4Chunks[ci++] } : { done: true }; }, async cancel() {} }) },
+              };
+            }
+            if (u.startsWith('plugin://')) {
+              await sleep(20);
+              sf4ProbeDone = true;
+              return { ok: false, status: 404, headers: { get: () => null }, blob: async () => new Blob([]) };
+            }
+            if (u.includes('/preview/')) return pngRes();
+            return { ok: false, status: 503, headers: { get: () => null }, blob: async () => new Blob([]) };
+          },
+          async verify({ prism, vids, fetches }) {
+            await waitUntil(() => prism.status().degradedToPoster === true && prism.status().wallpaperReady === true);
+            const mseFetches = fetches.filter((u) => u.includes('/mse-fmp4/')).length;
+            assert.equal(sf4ProbeDone, true, 'SF#4: plugin:// probe must complete without being aborted by stale video_1 error');
+            assert.equal(mseFetches, 1, `mseQuotaFailed must block MSE re-entry (expected 1 /mse-fmp4/ fetch, got ${mseFetches})`);
+            assert.equal(vids.length, 2, `SF#4: expected 2 <video> mounts (direct MSE + blob fallback), got ${vids.length}`);
+            assert.equal(prism.status().degradedToPoster, true);
+            assert.equal(prism.status().wallpaperReady, true);
+          },
+        });
+      }
+
+      // (9) Should-Fix #5: Chromium GC buffered.start(0) > 2.0 remounts on ended; non-evicted [0.05, 20] loops in-place
+      {
+        let gcRanges = [];
+        const gcChunks = [makeSmallChunk(Buffer.concat([hbMoovWith({ withElst: true }), hbMoof(0)]))];
+        await runMseScenario({
+          timeScale: 10,
+          chunks: gcChunks,
+          item: { id: 'vid-sf5-gc', kind: 'video', fileSize: 200e6, durationSec: 20, mediaUrl: 'http://127.0.0.1:49152/media/sf5', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/sf5', thumbUrl: 'http://127.0.0.1:49152/preview/sf5.png' },
+          getRanges: () => gcRanges,
+          onAppend() { gcRanges = [[8.0, 20.0]]; },
+          async verify({ vids }) {
+            await waitUntil(() => vids.length === 1 && gcRanges.length === 1 && vids[0].readyState >= 4);
+            const v0 = vids[0];
+            assert.equal(v0.__prismMseEvicted, false);
+            v0.currentTime = 20.0;
+            v0.dispatchEvent({ type: 'ended' });
+            await waitUntil(() => vids.length === 2);
+            assert.equal(vids.length, 2, 'SF#5: Chromium GC buffered.start(0) > 2.0 must trigger clean remount on ended');
+            assert.equal(v0.currentTime, 20.0, 'SF#5: GC-evicted video must NOT seek to unbuffered t=0');
+          },
+        });
+
+        let inPlaceRanges = [];
+        await runMseScenario({
+          timeScale: 10,
+          chunks: gcChunks,
+          item: { id: 'vid-sf5-inplace', kind: 'video', fileSize: 200e6, durationSec: 20, mediaUrl: 'http://127.0.0.1:49152/media/sf5b', mseFmp4Url: 'http://127.0.0.1:49152/mse-fmp4/sf5b', thumbUrl: 'http://127.0.0.1:49152/preview/sf5b.png' },
+          getRanges: () => inPlaceRanges,
+          onAppend() { inPlaceRanges = [[0.05, 20.0]]; },
+          async verify({ vids }) {
+            await waitUntil(() => vids.length === 1 && inPlaceRanges.length === 1 && vids[0].readyState >= 4);
+            const v0 = vids[0];
+            v0.currentTime = 20.0;
+            v0.dispatchEvent({ type: 'ended' });
+            await sleep(40);
+            assert.equal(vids.length, 1, 'Non-evicted MSE video with buffered.start(0) <= 2.0 must loop in-place');
+            assert.ok(Math.abs(v0.currentTime - 0.051) < 1e-6, `Expected in-place loopStart 0.051, got ${v0.currentTime}`);
+          },
+        });
+      }
+
+      return `QuotaExceededError(<2s) recovered + ${hbEvictions.length} early evictions (<12s) + ${hbAppendedChunks} chunks + non-blanking loop remount + hardened MSE state-machine & FFmpeg fMP4 regressions verified`;
     } finally {
       prismHb.destroy();
     }
