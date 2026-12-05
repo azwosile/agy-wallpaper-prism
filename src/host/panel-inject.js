@@ -3484,11 +3484,13 @@
   }
 
   var lastGridSig = '';
+  var lastGridStructSig = '';
 
   function renderLibraryGrid() {
     if (!els.grid) return;
     if (!ui.open) {
       lastGridSig = '';
+      lastGridStructSig = '';
       return;
     }
 
@@ -3501,10 +3503,8 @@
     var lastId = itemsArr.length && itemsArr[itemsArr.length - 1] ? itemsArr[itemsArr.length - 1].id : '';
     var pageLimit = Math.max(PAGE_SIZE, Number(ui.pageLimit) || PAGE_SIZE);
     var animMode = String(cfgVal('libraryAnimatedThumbs') || 'hover');
-    var gridSig = [
+    var structSig = [
       getLang(),
-      store.skinEnabled ? '1' : '0',
-      activeId,
       ui.kindFilter,
       ui.localOnly ? '1' : '0',
       ui.favOnly ? '1' : '0',
@@ -3517,8 +3517,38 @@
       favs.join(','),
       hidden.join(','),
     ].join('|');
+    var gridSig = (store.skinEnabled ? '1' : '0') + '|' + activeId + '|' + structSig;
     if (gridSig === lastGridSig) return;
+
+    // When only the active wallpaper or master skin toggle changes and the grid structure is unchanged,
+    // update selection state in place to avoid tearing down thumbnails and resetting scroll position.
+    if (structSig === lastGridStructSig && els.grid.children.length > 0) {
+      lastGridSig = gridSig;
+      var cards = els.grid.querySelectorAll('.pp-card');
+      for (var ci = 0; ci < cards.length; ci += 1) {
+        var cEl = cards[ci];
+        var cWid = cEl.getAttribute('data-wid') || '';
+        if (!cWid) continue;
+        var cIsCur = Boolean(store.skinEnabled && activeId && cWid === activeId);
+        cEl.setAttribute('aria-current', cIsCur ? 'true' : 'false');
+        var cThumb = cEl.querySelector('.pp-thumb');
+        if (cThumb) {
+          var existingCur = cThumb.querySelector('.pp-cur');
+          if (cIsCur && !existingCur) {
+            var favEl = cThumb.querySelector('.pp-fav');
+            var curBadge = h('span', { class: 'pp-cur', html: ICONS.check });
+            if (favEl) cThumb.insertBefore(curBadge, favEl);
+            else cThumb.appendChild(curBadge);
+          } else if (!cIsCur && existingCur && existingCur.parentNode) {
+            existingCur.parentNode.removeChild(existingCur);
+          }
+        }
+      }
+      return;
+    }
+
     lastGridSig = gridSig;
+    lastGridStructSig = structSig;
 
     var prevScrollTop = els.body ? els.body.scrollTop : 0;
     clearThumbObserverTargets();
@@ -3586,6 +3616,7 @@
       var hoverTimer = 0;
       var cardProps = {
         class: 'pp-card',
+        'data-wid': String(it.id || ''),
         role: 'button',
         tabindex: '0',
         'aria-current': isCur ? 'true' : 'false',
@@ -3656,7 +3687,7 @@
       els.grid.appendChild(moreBtn);
     }
 
-    if (els.body && prevScrollTop > 0 && shownCount > PAGE_SIZE) {
+    if (els.body && prevScrollTop > 0) {
       els.body.scrollTop = prevScrollTop;
     }
   }
