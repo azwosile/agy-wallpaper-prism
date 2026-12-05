@@ -25,6 +25,7 @@ import {
   enableNormalShortcutAutoLoad,
   inspectNormalShortcuts,
   isPluginEnabledInHostConfig,
+  listDevToolsActivePorts,
   probeCdpPort,
   readDevToolsActivePort,
   resolveAntigravityExe,
@@ -119,18 +120,53 @@ if (cmd === 'status') {
   const dataDir = resolvePrismDataDir();
   const rawCfg = live?.config || readJsonSafe(join(dataDir, 'config.json')) || DEFAULT_CONFIG;
   const canary = live?.canary || readJsonSafe(join(dataDir, 'canary.json')) || { state: 'idle' };
-  const portFile = readDevToolsActivePort();
-  const cdpPort = portFile?.port || Number(args.port || rawCfg.debugPort || DEFAULT_DEBUG_PORT);
-  const cdp = await probeCdpPort(cdpPort);
-  const autostart = live?.autostart || (await inspectNormalShortcuts({ dataDir, port: cdpPort }));
+  const configuredPort = Number(args.port || rawCfg.debugPort || DEFAULT_DEBUG_PORT);
+  const portFiles = listDevToolsActivePorts();
+  const portFile = portFiles[0] || null;
+  const probeOrder = [
+    ...new Set(
+      [
+        ...(args.port ? [Number(args.port)] : []),
+        ...portFiles.map((pf) => pf.port),
+        configuredPort,
+        DEFAULT_DEBUG_PORT,
+      ].filter((n) => Number.isInteger(n) && n > 0 && n <= 65535),
+    ),
+  ];
+  let cdp = { ok: false, port: probeOrder[0] || DEFAULT_DEBUG_PORT, error: 'unreachable' };
+  for (const p of probeOrder) {
+    const pr = await probeCdpPort(p);
+    if (pr.ok) {
+      cdp = pr;
+      break;
+    }
+    if (p === probeOrder[0]) cdp = pr;
+  }
+  const cdpPort = cdp.port || probeOrder[0] || DEFAULT_DEBUG_PORT;
+  const matchedPortFile = portFiles.find((pf) => pf.port === cdpPort) || portFile;
+  const autostart = live?.autostart || (await inspectNormalShortcuts({ dataDir, port: configuredPort }));
+  const launcherKind = autostart.launcherKind || (process.platform === 'linux' ? 'desktop-entry' : process.platform === 'darwin' ? 'macos-app' : 'lnk');
+  const nativeAutoReady = Boolean(cdp.ok && matchedPortFile && !autostart.normalShortcutEnabled);
+  const shortcutSummary = nativeAutoReady
+    ? `native DevToolsActivePort active (${matchedPortFile.file}) — launcher override optional`
+    : autostart.normalShortcutEnabled
+      ? `enabled (${autostart.patchedShortcuts.length} configured, ${launcherKind})`
+      : launcherKind === 'macos-app'
+        ? `not created (${autostart.shortcuts.length} found — run enable-autostart or launch via CLI)`
+        : launcherKind === 'desktop-entry'
+          ? `stock (${autostart.shortcuts.length} found — run enable-autostart for XDG user override)`
+          : `stock (${autostart.shortcuts.length} found — run enable-autostart)`;
 
   console.log(`== ${PLUGIN_ID} v${PLUGIN_VERSION} ==`);
+  console.log(`  platform        ${process.platform} (${launcherKind})`);
   console.log(`  host exe        ${resolveAntigravityExe() || '(not found)'}`);
   console.log(`  plugin enabled  ${isPluginEnabledInHostConfig()}`);
+  console.log(`  active port     ${matchedPortFile ? `${matchedPortFile.port} (${matchedPortFile.file})` : '(no DevToolsActivePort file found)'}`);
   console.log(`  cdp (${cdpPort})      ${cdp.ok ? `reachable (${cdp.browser})` : `standby (${cdp.error})`}`);
-  console.log(
-    `  normal shortcut ${autostart.normalShortcutEnabled ? `enabled (${autostart.patchedShortcuts.length} patched)` : `stock (${autostart.shortcuts.length} found — run enable-autostart)`}`,
-  );
+  console.log(`  launcher        ${shortcutSummary}`);
+  if (autostart.cliLaunchCommand && !cdp.ok) {
+    console.log(`  launch cmd      ${autostart.cliLaunchCommand}`);
+  }
   console.log(`  startup mode    ${rawCfg.startupMode || 'gentle-auto'} (settle ${rawCfg.liveBootDelay ?? 1.5}s, canary=${canary.state || 'idle'})`);
   console.log(`  data dir        ${dataDir}`);
   console.log(`  sidecar server  ${live ? `online (pid ${live.pid}, media ${live.mediaOrigin || 'n/a'})` : 'offline'}`);
@@ -164,15 +200,21 @@ if (cmd === 'status') {
   const live = !searchDirs ? await callSidecar('POST', '/api/host/autostart', { enabled: true, port }).catch(() => null) : null;
   const res = live?.autostart || (await enableNormalShortcutAutoLoad({ port, searchDirs, dataDir: resolvePrismDataDir() }));
   console.log(
-    `[prism] normal shortcut auto-load enabled (updated=${res.updatedCount}, alreadyPatched=${res.alreadyPatchedCount}, total=${res.patchedShortcuts.length})`,
+    `[prism] auto-load launcher enabled (${res.launcherKind || process.platform}, updated=${res.updatedCount}, alreadyConfigured=${res.alreadyPatchedCount}, total=${res.patchedShortcuts.length})`,
   );
   for (const p of res.patchedShortcuts || []) console.log(`  -> ${p}`);
+  if (res.launcherKind === 'desktop-entry') {
+    console.log('  note: user XDG override written without modifying system /usr/share/applications');
+  } else if (res.launcherKind === 'macos-app') {
+    console.log('  note: stock Antigravity.app signature untouched; launch from Spotlight or pin to Dock');
+    if (res.cliLaunchCommand) console.log(`  cli:  ${res.cliLaunchCommand}`);
+  }
   console.log(`  backup saved: ${res.backupPath}`);
 } else if (cmd === 'disable-autostart') {
   const searchDirs = typeof args['search-dir'] === 'string' ? [args['search-dir']] : null;
   const live = !searchDirs ? await callSidecar('POST', '/api/host/autostart', { enabled: false }).catch(() => null) : null;
   const res = live?.autostart || (await disableNormalShortcutAutoLoad({ searchDirs, dataDir: resolvePrismDataDir() }));
-  console.log(`[prism] normal shortcut stock arguments restored (restored=${res.restoredCount})`);
+  console.log(`[prism] auto-load launcher restored/removed (${res.launcherKind || process.platform}, restored=${res.restoredCount})`);
 } else if (cmd === 'preset') {
   const name = String(args._[1] || 'islands').toLowerCase();
   if (!SCENE_PRESET_IDS.includes(name)) {

@@ -1944,6 +1944,22 @@ button, input, select, textarea {
   color: var(--prism-fg-2);
   word-break: break-all;
 }
+.prism-launch-cmd-box {
+  padding: 7px 10px;
+  border-radius: var(--prism-r-ctl);
+  border: 1px solid var(--prism-border-hairline);
+  background: var(--prism-ctl-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.prism-launch-cmd-code {
+  font-family: var(--prism-font-mono);
+  font-size: 11px;
+  color: var(--prism-fg);
+  word-break: break-all;
+  user-select: all;
+}
 
 /* Full-Height Left Rail Cards (.mini-poster-overlay lives in ./styles/preview.css) */
 .prism-rail-optics-card {

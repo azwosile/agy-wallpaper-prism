@@ -149,6 +149,41 @@ export function renderUpdateReconnectOverlay() {
   `;
 }
 
+function resolveAutostartCopy(auto = {}) {
+  const kind = auto.launcherKind || (auto.platform === 'linux' ? 'desktop-entry' : auto.platform === 'darwin' ? 'macos-app' : 'lnk');
+  if (kind === 'desktop-entry') {
+    return {
+      kind,
+      title: tr('host.autostartTitleLinux'),
+      ready: tr('host.autostartReadyLinux'),
+      pending: tr('host.autostartPendingLinux'),
+      enable: tr('host.enableAutostartLinux'),
+      disable: tr('host.disableAutostartLinux'),
+      createShortcut: tr('host.createShortcutLinux'),
+    };
+  }
+  if (kind === 'macos-app') {
+    return {
+      kind,
+      title: tr('host.autostartTitleMac'),
+      ready: tr('host.autostartReadyMac'),
+      pending: tr('host.autostartPendingMac'),
+      enable: tr('host.enableAutostartMac'),
+      disable: tr('host.disableAutostartMac'),
+      createShortcut: tr('host.createShortcutMac'),
+    };
+  }
+  return {
+    kind: 'lnk',
+    title: tr('host.autostartTitle'),
+    ready: tr('host.autostartReady'),
+    pending: tr('host.autostartPending'),
+    enable: tr('host.enableAutostart'),
+    disable: tr('host.disableAutostart'),
+    createShortcut: tr('host.createShortcut'),
+  };
+}
+
 export function renderAutostartBannerHtml() {
   const out = [];
   const updateBanner = renderUpdateBannerHtml();
@@ -195,20 +230,21 @@ export function renderAutostartBannerHtml() {
   }
 
   const attached = isHostAttached();
-  if (!canaryTripped && !isManualSleeping && !attached && !store.autostart.bannerDismissed) {
+  if (!canaryTripped && !isManualSleeping && !attached && !store.autostart.bannerDismissed && store.autostart.supported !== false) {
     const ready = Boolean(store.autostart.normalShortcutEnabled);
+    const copy = resolveAutostartCopy(store.autostart);
     out.push(`
       <div class="prism-autostart-banner" data-tone="${ready ? 'ready' : 'pending'}">
         <div style="display:flex;align-items:center;gap:7px;min-width:0;flex:1 1 220px">
           <span class="prism-status-dot" style="background:${ready ? 'var(--prism-ok)' : 'var(--prism-warn)'}"></span>
-          <span style="overflow:hidden;text-overflow:ellipsis">${esc(ready ? tr('host.autostartReady') : tr('host.autostartPending'))}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis">${esc(ready ? copy.ready : copy.pending)}</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
           ${
             !ready
               ? `<button type="button" class="prism-btn prism-btn-sm prism-btn-primary"
                          data-action="set-autostart" data-enabled="true" ${store.autostart.busy ? 'disabled' : ''}>
-                   ⚡ ${esc(tr('host.enableAutostart'))}
+                   ⚡ ${esc(copy.enable)}
                  </button>`
               : `<button type="button" class="prism-btn prism-btn-sm" data-action="switch-tab" data-tab="system">
                    ✓ ${esc(curLocale() === 'zh' ? '查看自启详情' : 'Details')}
@@ -231,7 +267,14 @@ export function renderSystemTab() {
   const attached = isHostAttached(hs);
   const port = hs.cdpPort || hs.port || store.config.debugPort || DEFAULT_DEBUG_PORT;
   const auto = store.autostart;
+  const copy = resolveAutostartCopy(auto);
   const normalReady = Boolean(auto.normalShortcutEnabled);
+  const activePortFile = String(hs.activePortFile || auto.activePortFile || '');
+  const nativeAutoConnected = Boolean(
+    attached && !normalReady && (hs.portSource === 'active-port-file' || auto.nativeActivePortDetected || activePortFile),
+  );
+  const autostartCardOk = normalReady || nativeAutoConnected;
+  const showCliLaunchCmd = Boolean(auto.cliLaunchCommand) && (copy.kind === 'macos-app' || copy.kind === 'desktop-entry' || !attached);
   const startupMode = STARTUP_MODES.includes(store.config.startupMode) ? store.config.startupMode : 'gentle-auto';
   const bootDelaySec = Math.min(5.0, Math.max(0.5, Number(store.config.liveBootDelay ?? DEFAULT_CONFIG.liveBootDelay ?? 1.5)));
   const canaryState = CANARY_STATES.includes(store.canary?.state) ? store.canary.state : 'idle';
@@ -486,20 +529,30 @@ export function renderSystemTab() {
     </div>
 
     <!-- Normal Shortcut Auto-Load & Cold-Boot Auto-Restore Card -->
-    <div id="prism-autostart-card" class="prism-card" style="display:flex;flex-direction:column;gap:10px;border-color:${normalReady ? 'rgba(var(--prism-ok-rgb),0.45)' : 'rgba(var(--prism-warn-rgb),0.45)'}">
+    ${
+      auto.supported === false
+        ? ''
+        : `
+    <div id="prism-autostart-card" class="prism-card" style="display:flex;flex-direction:column;gap:10px;border-color:${autostartCardOk ? 'rgba(var(--prism-ok-rgb),0.45)' : 'rgba(var(--prism-warn-rgb),0.45)'}">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <div style="display:flex;align-items:center;gap:8px">
-          <span class="prism-status-dot" style="background:${normalReady ? 'var(--prism-ok)' : 'var(--prism-warn)'}"></span>
-          <strong style="font-size:13px">${esc(tr('host.autostartTitle'))}</strong>
+          <span class="prism-status-dot" style="background:${autostartCardOk ? 'var(--prism-ok)' : 'var(--prism-warn)'}"></span>
+          <strong style="font-size:13px">${esc(copy.title)}</strong>
         </div>
-        <span class="prism-kind-badge" style="color:${normalReady ? 'var(--prism-ok)' : 'var(--prism-warn)'};border-color:${normalReady ? 'rgba(var(--prism-ok-rgb),0.45)' : 'rgba(var(--prism-warn-rgb),0.45)'};background:${normalReady ? 'rgba(var(--prism-ok-rgb),0.14)' : 'rgba(var(--prism-warn-rgb),0.14)'}">
-          ${normalReady ? '✓ AUTOSTART READY' : '◌ PENDING'}
+        <span class="prism-kind-badge" style="color:${autostartCardOk ? 'var(--prism-ok)' : 'var(--prism-warn)'};border-color:${autostartCardOk ? 'rgba(var(--prism-ok-rgb),0.45)' : 'rgba(var(--prism-warn-rgb),0.45)'};background:${autostartCardOk ? 'rgba(var(--prism-ok-rgb),0.14)' : 'rgba(var(--prism-warn-rgb),0.14)'}">
+          ${normalReady ? '✓ AUTOSTART READY' : nativeAutoConnected ? '✓ NATIVE CDP READY' : '◌ PENDING'}
         </span>
       </div>
 
       <div style="font-size:12px;color:var(--prism-fg-2);line-height:1.45">
-        ${esc(normalReady ? tr('host.autostartReady') : tr('host.autostartPending'))}
+        ${esc(normalReady ? copy.ready : nativeAutoConnected ? tr('host.autostartNativeActive') : copy.pending)}
       </div>
+
+      ${
+        nativeAutoConnected
+          ? `<div class="prism-ctl-hint" style="line-height:1.45">${esc(tr('host.autostartNativeHint'))}</div>`
+          : ''
+      }
 
       <div id="prism-autorestore-badge" class="prism-autorestore-strip">
         <span style="color:${startupMode === 'manual' ? 'var(--prism-accent)' : 'var(--prism-ok)'};font-weight:700">${startupMode === 'manual' ? '❖' : '✓'}</span>
@@ -535,34 +588,50 @@ export function renderSystemTab() {
           : ''
       }
 
+      ${
+        showCliLaunchCmd
+          ? `
+        <div class="prism-launch-cmd-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span class="prism-kv-k">${esc(tr('host.cliLaunchLabel'))}</span>
+            <button type="button" class="prism-btn prism-btn-sm" data-action="copy-launch-cmd">📋 ${esc(tr('host.copyLaunchCmd'))}</button>
+          </div>
+          <code class="prism-launch-cmd-code">${esc(auto.cliLaunchCommand)}</code>
+        </div>
+      `
+          : ''
+      }
+
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
         ${
           !normalReady
             ? `
-          <button type="button" class="prism-btn prism-btn-primary" data-action="set-autostart" data-enabled="true" ${auto.busy ? 'disabled' : ''}>
-            ⚡ ${esc(tr('host.enableAutostart'))}
+          <button type="button" class="prism-btn ${nativeAutoConnected ? '' : 'prism-btn-primary'}" data-action="set-autostart" data-enabled="true" ${auto.busy ? 'disabled' : ''}>
+            ⚡ ${esc(copy.enable)}
           </button>
         `
             : `
           <button type="button" class="prism-btn" data-action="set-autostart" data-enabled="true" ${auto.busy ? 'disabled' : ''}>
-            ✓ ${esc(isZh ? '重新校验并同步快捷方式' : 'Re-verify Normal Shortcuts')}
+            ✓ ${esc(isZh ? '重新校验并同步启动器' : 'Re-verify Launcher')}
           </button>
         `
         }
-        <button type="button" class="prism-btn" data-action="refresh-autostart">↻ ${esc(isZh ? '刷新自启检测' : 'Check Shortcuts')}</button>
+        <button type="button" class="prism-btn" data-action="refresh-autostart">↻ ${esc(isZh ? '刷新自启检测' : 'Check Launchers')}</button>
       </div>
 
       ${
         normalReady || (auto.patchedShortcuts && auto.patchedShortcuts.length > 0)
           ? renderConfirmRow({
               confirmKey: 'autostart:disable',
-              label: tr('host.disableAutostart'),
-              btnLabel: tr('host.disableAutostart'),
+              label: copy.disable,
+              btnLabel: copy.disable,
               action: 'exec-disable-autostart',
             })
           : ''
       }
     </div>
+    `
+    }
 
     <!-- Live CDP Host Connection Card -->
     <div class="prism-card" style="display:flex;flex-direction:column;gap:10px">
@@ -593,9 +662,15 @@ export function renderSystemTab() {
         </div>
       </div>
 
+      ${
+        activePortFile
+          ? `<div class="prism-ctl-hint" style="word-break:break-all;font-family:var(--prism-font-mono);font-size:10.5px">${esc(tr('host.activePortSourceLabel'))}: ${esc(activePortFile)}</div>`
+          : ''
+      }
+
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
         <button type="button" class="prism-btn" data-action="create-shortcut">
-          🔗 ${esc(tr('host.createShortcut'))}
+          🔗 ${esc(copy.createShortcut)}
         </button>
         ${
           !store.skinEnabled

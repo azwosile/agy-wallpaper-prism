@@ -4077,8 +4077,10 @@
   function handleWindowKeyDown(e) {
     if (destroyed || !e) return;
     var key = String(e.key || '');
-    // Global Ctrl+Alt+W / Cmd+Alt+W shortcut across page, inputs, and terminal
-    if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && key.toLowerCase() === 'w') {
+    var code = String(e.code || '');
+    // Global Ctrl+Alt+W / Option+Cmd+W shortcut across page, inputs, and terminal
+    // Also match `e.code === 'KeyW'` because macOS Option+W emits '∑' in `e.key`.
+    if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && (key.toLowerCase() === 'w' || code === 'KeyW')) {
       e.preventDefault();
       e.stopPropagation();
       toggle();

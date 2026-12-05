@@ -3564,6 +3564,27 @@ function bootPrismStudioApp() {
           }
           break;
         }
+        case 'copy-launch-cmd': {
+          const cmd = String(store.autostart.cliLaunchCommand || '').trim();
+          if (!cmd) break;
+          try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+              await navigator.clipboard.writeText(cmd);
+            } else {
+              const ta = document.createElement('textarea');
+              ta.value = cmd;
+              ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              ta.remove();
+            }
+            showToast(tr('host.copyLaunchCmdToast'), 'ok', 2800);
+          } catch {
+            showToast(cmd, 'info', 4500);
+          }
+          break;
+        }
         case 'enable-skin': {
           await executeSkinToggle(true);
           break;

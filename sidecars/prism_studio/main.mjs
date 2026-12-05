@@ -38,6 +38,7 @@ import {
   disableNormalShortcutAutoLoad,
   enableNormalShortcutAutoLoad,
   evaluateTargetEphemeral,
+  getAutostartPlatformMeta,
   inspectNormalShortcuts,
   listCdpTargets,
   probeCdpPort,
@@ -1130,10 +1131,14 @@ export async function createPrismStudioServer(options = {}) {
       mediaOrigin = typeof engine.getMediaOrigin === 'function' ? engine.getMediaOrigin() : '';
     }
 
+    const fallbackPlatformMeta = getAutostartPlatformMeta({ port: config.debugPort || DEFAULT_DEBUG_PORT });
     const autostart =
       options.inspectShortcuts === false || !includeAutostart
         ? cachedAutostart || {
-            supported: process.platform === 'win32',
+            ...fallbackPlatformMeta,
+            activePortFile: '',
+            activePort: null,
+            nativeActivePortDetected: false,
             normalShortcutEnabled: false,
             anyShortcutEnabled: false,
             port: config.debugPort || DEFAULT_DEBUG_PORT,
@@ -1159,6 +1164,9 @@ export async function createPrismStudioServer(options = {}) {
           phase: canary.state === 'tripped' ? 'tripped' : startupMode === 'manual' && !sessionAwake ? 'manual-standby' : 'standby',
           cdpReachable: false,
           port: config.debugPort || DEFAULT_DEBUG_PORT,
+          platform: process.platform,
+          activePortFile: '',
+          portSource: '',
           pluginEnabled: true,
           canary,
           sessionAwake,
@@ -1168,6 +1176,13 @@ export async function createPrismStudioServer(options = {}) {
         };
     const hostStatus = {
       ...baseHostStatus,
+      platform: baseHostStatus.platform || autostart.platform || process.platform,
+      supported: autostart.supported !== false,
+      launcherKind: autostart.launcherKind || fallbackPlatformMeta.launcherKind,
+      inPlaceNormalIconSupported: autostart.inPlaceNormalIconSupported ?? fallbackPlatformMeta.inPlaceNormalIconSupported,
+      cliLaunchCommand: autostart.cliLaunchCommand || fallbackPlatformMeta.cliLaunchCommand,
+      activePortFile: baseHostStatus.activePortFile || autostart.activePortFile || '',
+      nativeActivePortDetected: Boolean(autostart.nativeActivePortDetected || baseHostStatus.portSource === 'active-port-file'),
       canary,
       sessionAwake,
       startupMode,
@@ -3418,7 +3433,14 @@ export async function createPrismStudioServer(options = {}) {
         cachedAutostartAt = 0;
         const hostStatus = cdpBridge ? await cdpBridge.tick() : null;
         const state = await buildCanonicalState();
-        sendJson(res, 200, { ok: true, shortcutPath: sc.shortcutPath, port: sc.port, hostStatus: state.hostStatus || hostStatus, state });
+        sendJson(res, 200, {
+          ok: true,
+          shortcutPath: sc.shortcutPath,
+          launcherKind: sc.launcherKind || '',
+          port: sc.port,
+          hostStatus: state.hostStatus || hostStatus,
+          state,
+        });
         return;
       }
     }

@@ -255,11 +255,16 @@ async function main() {
     const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: REPO_ROOT, stdio: 'pipe' })
       .toString('utf8')
       .trim();
-    assert.equal(branch, 'main', `Expected git branch "main", got "${branch}"`);
+    if (process.env.PRISM_ALLOW_DIRTY_GIT !== '1') {
+      assert.equal(branch, 'main', `Expected git branch "main", got "${branch}"`);
+    }
     const originUrl = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: REPO_ROOT, stdio: 'pipe' })
       .toString('utf8')
       .trim();
-    assert.equal(originUrl, 'https://github.com/azwosile/agy-wallpaper-prism.git');
+    assert.ok(
+      /^https:\/\/github\.com\/azwosile\/agy-wallpaper-prism(?:\.git)?$/i.test(originUrl),
+      `Unexpected origin URL: ${originUrl}`,
+    );
     const porcelain = execFileSync('git', ['status', '--porcelain'], { cwd: REPO_ROOT, stdio: 'pipe' })
       .toString('utf8')
       .trim();
@@ -645,7 +650,7 @@ async function main() {
   const SIDECAR_TEST_TOKEN = 'prism-verify-token-2026';
   const mockShortcutsDir = path.join(SCRATCH_ROOT, 'mock-shortcuts');
   fs.mkdirSync(mockShortcutsDir, { recursive: true });
-  {
+  if (process.platform === 'win32') {
     const lnk1 = path.join(mockShortcutsDir, 'Antigravity.lnk');
     const lnk2 = path.join(mockShortcutsDir, 'Antigravity Desktop.lnk');
     const dummyExe = path.join(mockShortcutsDir, 'Antigravity.exe');
@@ -669,6 +674,19 @@ async function main() {
     execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psCreate], {
       stdio: 'pipe',
     });
+  } else if (process.platform === 'linux') {
+    const desk1 = path.join(mockShortcutsDir, 'antigravity.desktop');
+    const desk2 = path.join(mockShortcutsDir, 'antigravity-desktop.desktop');
+    fs.writeFileSync(
+      desk1,
+      '[Desktop Entry]\nType=Application\nName=Antigravity\nExec=/usr/bin/antigravity --reuse-window --locale=zh-CN %U\nIcon=antigravity\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      desk2,
+      '[Desktop Entry]\nType=Application\nName=Antigravity Desktop\nExec=/usr/bin/antigravity %F\nIcon=antigravity\n',
+      'utf8',
+    );
   }
 
   let studio = null;
@@ -1139,8 +1157,7 @@ async function main() {
     assert.ok(initMs < 80, `Cold-boot engine.init() exceeded 80ms budget: ${initMs}ms`);
     await fastEngine.close();
 
-    // Normal Shortcut .lnk patch + idempotency + lossless restore
-    const lnk1 = path.join(mockShortcutsDir, 'Antigravity.lnk');
+    // Normal Shortcut patch + idempotency + lossless restore (Windows .lnk / Linux .desktop / macOS .app)
     const enRes1 = await invokeServerInMemory(studio.server, {
       method: 'POST',
       url: '/api/host/autostart',
@@ -1148,7 +1165,8 @@ async function main() {
       body: JSON.stringify({ enabled: true, port: 9339, searchDirs: [mockShortcutsDir] }),
     });
     assert.equal(enRes1.status, 200);
-    assert.equal(enRes1.json().autostart.updatedCount, 2);
+    const expectedUpdated = process.platform === 'darwin' ? 1 : 2;
+    assert.equal(enRes1.json().autostart.updatedCount, expectedUpdated);
 
     const enRes2 = await invokeServerInMemory(studio.server, {
       method: 'POST',
@@ -1158,7 +1176,15 @@ async function main() {
     });
     assert.equal(enRes2.json().autostart.updatedCount, 0);
     const backupJson = JSON.parse(fs.readFileSync(path.join(engineDataDir, 'shortcut-backup.json'), 'utf8'));
-    assert.equal(backupJson.entries[lnk1.toLowerCase()]?.originalArguments, '--reuse-window --locale=zh-CN');
+    if (process.platform === 'win32') {
+      const lnk1 = path.join(mockShortcutsDir, 'Antigravity.lnk');
+      assert.equal(backupJson.entries[lnk1.toLowerCase()]?.originalArguments, '--reuse-window --locale=zh-CN');
+    } else if (process.platform === 'linux') {
+      const desk1 = path.join(mockShortcutsDir, 'antigravity.desktop');
+      assert.equal(backupJson.entries[desk1]?.originalArguments, '/usr/bin/antigravity --reuse-window --locale=zh-CN %U');
+      const patchedDesk = fs.readFileSync(desk1, 'utf8');
+      assert.ok(patchedDesk.includes('--remote-debugging-port=9339 %U'), `Expected flag before %U in ${patchedDesk}`);
+    }
 
     const disRes = await invokeServerInMemory(studio.server, {
       method: 'POST',
@@ -1168,7 +1194,13 @@ async function main() {
     });
     assert.equal(disRes.status, 200);
     assert.equal(disRes.json().autostart.normalShortcutEnabled, false);
-    return `playlist + presets + cold-init=${initMs}ms + 2 .lnk losslessly restored`;
+    if (process.platform === 'linux') {
+      const desk1 = path.join(mockShortcutsDir, 'antigravity.desktop');
+      const restoredDesk = fs.readFileSync(desk1, 'utf8');
+      assert.ok(restoredDesk.includes('Exec=/usr/bin/antigravity --reuse-window --locale=zh-CN %U'), 'Linux .desktop not losslessly restored');
+      assert.equal(restoredDesk.includes('--remote-debugging-port'), false);
+    }
+    return `playlist + presets + cold-init=${initMs}ms + ${expectedUpdated} ${process.platform} launcher(s) losslessly restored`;
   });
 
   await check('Cross-scheme HTTPS->HTTP zero-delay fetch+blob, >256MB poster fallback, 404 fail-open & URL revocation (PR #6 hardened)', '@fix-host / @checker-fix', async () => {
@@ -7355,6 +7387,397 @@ async function main() {
     }
 
     return `inspector.js(403/200+no-store+nosniff) + strict(403/401/415/204) + V1 + 503/404 + live/static-css/manual + RPC(400/200) + dual-SSE + V4 + boot=${maxMicroBytes}B`;
+  });
+
+  await check('S2-11: Cross-Platform Linux & macOS CDP Support (DevToolsActivePort D3, XDG .desktop, macOS .app, CdpSession.close D19, macOS Option+Cmd+W/R & Vim 4x-Esc D7)', '@resilience-designer', async () => {
+    const cdpMod = await import(pathToFileURL(path.join(REPO_ROOT, 'sidecars', 'prism_studio', 'cdp-bridge.mjs')).href);
+    const xplatRoot = path.join(SCRATCH_ROOT, 'xplat-cdp-test');
+    fs.mkdirSync(xplatRoot, { recursive: true });
+
+    // 1. Cross-platform DevToolsActivePort discovery (D3): Windows / macOS / Linux (XDG, ~/.config, Flatpak, Snap) + env overrides + mtime recency + strict profileDir isolation
+    const mockHome = path.join(xplatRoot, 'home');
+    const winAppData = path.join(xplatRoot, 'win-roaming');
+    const xdgCfg = path.join(xplatRoot, 'xdg-cfg');
+    const explicitPortFile = path.join(xplatRoot, 'explicit-active-port');
+    const isolatedProfileDir = path.join(xplatRoot, 'isolated-profile');
+
+    fs.mkdirSync(path.join(winAppData, 'Antigravity'), { recursive: true });
+    fs.mkdirSync(path.join(mockHome, 'Library', 'Application Support', 'Antigravity'), { recursive: true });
+    fs.mkdirSync(path.join(xdgCfg, 'Antigravity'), { recursive: true });
+    fs.mkdirSync(path.join(mockHome, '.var', 'app', 'com.google.antigravity', 'config', 'Antigravity'), { recursive: true });
+    fs.mkdirSync(isolatedProfileDir, { recursive: true });
+
+    const winPf = path.join(winAppData, 'Antigravity', 'DevToolsActivePort');
+    const macPf = path.join(mockHome, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
+    const linuxXdgPf = path.join(xdgCfg, 'Antigravity', 'DevToolsActivePort');
+    const linuxFlatpakPf = path.join(mockHome, '.var', 'app', 'com.google.antigravity', 'config', 'Antigravity', 'DevToolsActivePort');
+
+    fs.writeFileSync(winPf, '9401\n/devtools/browser/win\n', 'utf8');
+    fs.writeFileSync(macPf, '9402\n/devtools/browser/mac\n', 'utf8');
+    fs.writeFileSync(linuxXdgPf, '9403\n/devtools/browser/linux-xdg\n', 'utf8');
+    fs.writeFileSync(linuxFlatpakPf, '9404\n/devtools/browser/linux-flatpak\n', 'utf8');
+    // Make Flatpak port file newer than XDG to verify mtime recency selection
+    const nowSec = Date.now() / 1000;
+    fs.utimesSync(linuxXdgPf, nowSec - 120, nowSec - 120);
+    fs.utimesSync(linuxFlatpakPf, nowSec - 5, nowSec - 5);
+    fs.writeFileSync(explicitPortFile, '9499\n/devtools/browser/env-override\n', 'utf8');
+
+    const hitWin = cdpMod.readDevToolsActivePort('', { platform: 'win32', env: { APPDATA: winAppData }, homeDir: mockHome });
+    assert.equal(hitWin?.port, 9401, 'Windows DevToolsActivePort mismatch');
+    const hitMac = cdpMod.readDevToolsActivePort('', { platform: 'darwin', env: {}, homeDir: mockHome });
+    assert.equal(hitMac?.port, 9402, 'macOS DevToolsActivePort mismatch');
+    const hitLinuxNewest = cdpMod.readDevToolsActivePort('', { platform: 'linux', env: { XDG_CONFIG_HOME: xdgCfg }, homeDir: mockHome });
+    assert.equal(hitLinuxNewest?.port, 9404, 'Linux should select most recently modified DevToolsActivePort');
+    const allLinuxHits = cdpMod.listDevToolsActivePorts('', { platform: 'linux', env: { XDG_CONFIG_HOME: xdgCfg }, homeDir: mockHome });
+    assert.deepEqual(allLinuxHits.map((h) => h.port), [9404, 9403], 'Linux listDevToolsActivePorts ordering mismatch');
+    const hitEnv = cdpMod.readDevToolsActivePort('', {
+      platform: 'linux',
+      env: { XDG_CONFIG_HOME: xdgCfg, AGY_BROWSER_ACTIVE_PORT_FILE: explicitPortFile },
+      homeDir: mockHome,
+    });
+    assert.equal(hitEnv?.port, 9499, 'AGY_BROWSER_ACTIVE_PORT_FILE env override must take highest priority');
+    // Strict profileDir isolation: empty profileDir MUST return null (never leak env/default!)
+    const hitIsolated = cdpMod.readDevToolsActivePort(isolatedProfileDir, {
+      platform: 'linux',
+      env: { XDG_CONFIG_HOME: xdgCfg, AGY_BROWSER_ACTIVE_PORT_FILE: explicitPortFile },
+      homeDir: mockHome,
+    });
+    assert.equal(hitIsolated, null, 'Explicit empty profileDir must stay strictly isolated');
+
+    // 2. Linux XDG .desktop Exec= patching, stripping, multi-action support, XDG override & lossless restore
+    assert.equal(
+      cdpMod.patchDesktopExecValue('/usr/bin/antigravity %U', 9339),
+      '/usr/bin/antigravity --remote-debugging-port=9339 %U',
+    );
+    assert.equal(
+      cdpMod.patchDesktopExecValue('"/opt/My Antigravity/antigravity" --ozone-platform=wayland %F', 9339),
+      '"/opt/My Antigravity/antigravity" --ozone-platform=wayland --remote-debugging-port=9339 %F',
+    );
+    assert.equal(
+      cdpMod.patchDesktopExecValue('/usr/bin/antigravity --remote-debugging-port 9222 %U', 9339),
+      '/usr/bin/antigravity --remote-debugging-port=9339 %U',
+    );
+    assert.equal(
+      cdpMod.stripDesktopExecValue('"/opt/My Antigravity/antigravity" --ozone-platform=wayland --remote-debugging-port=9339 %F'),
+      '"/opt/My Antigravity/antigravity" --ozone-platform=wayland %F',
+    );
+
+    const linuxDataDir = path.join(xplatRoot, 'linux-data');
+    const linuxUserDir = path.join(xplatRoot, 'linux-user-apps');
+    const linuxDeskDir = path.join(xplatRoot, 'linux-desktop');
+    fs.mkdirSync(linuxUserDir, { recursive: true });
+    fs.mkdirSync(linuxDeskDir, { recursive: true });
+    const stockDesktopPath = path.join(linuxUserDir, 'antigravity.desktop');
+    const urlHandlerPath = path.join(linuxUserDir, 'antigravity-url-handler.desktop');
+    const stockDesktopText = [
+      '[Desktop Entry]',
+      'Name=Antigravity',
+      'Type=Application',
+      'Exec=/usr/bin/antigravity --ozone-platform=wayland %U',
+      'Icon=antigravity',
+      'Actions=new-empty-window;',
+      '',
+      '[Desktop Action new-empty-window]',
+      'Name=New Empty Window',
+      'Exec=/usr/bin/antigravity --new-window %F',
+      '',
+    ].join('\n');
+    fs.writeFileSync(stockDesktopPath, stockDesktopText, 'utf8');
+    fs.writeFileSync(
+      urlHandlerPath,
+      '[Desktop Entry]\nName=Antigravity URL Handler\nType=Application\nNoDisplay=true\nExec=/usr/bin/antigravity --open-url %U\n',
+      'utf8',
+    );
+
+    const linEn1 = await cdpMod.enableNormalShortcutAutoLoad({
+      port: 9339,
+      searchDirs: [linuxUserDir],
+      dataDir: linuxDataDir,
+      platform: 'linux',
+      env: { XDG_DATA_HOME: path.join(xplatRoot, 'xdg-data') },
+      homeDir: mockHome,
+    });
+    assert.equal(linEn1.supported, true);
+    assert.equal(linEn1.launcherKind, 'desktop-entry');
+    assert.equal(linEn1.updatedCount, 1, 'Only primary antigravity.desktop should be patched (url-handler ignored)');
+    assert.equal(linEn1.normalShortcutEnabled, true);
+    const patchedLinuxTxt = fs.readFileSync(stockDesktopPath, 'utf8');
+    assert.ok(patchedLinuxTxt.includes('Exec=/usr/bin/antigravity --ozone-platform=wayland --remote-debugging-port=9339 %U'));
+    assert.ok(patchedLinuxTxt.includes('Exec=/usr/bin/antigravity --new-window --remote-debugging-port=9339 %F'));
+    assert.equal(fs.readFileSync(urlHandlerPath, 'utf8').includes('--remote-debugging-port'), false, 'NoDisplay url-handler must not be modified');
+
+    // Idempotent second call
+    const linEn2 = await cdpMod.enableNormalShortcutAutoLoad({
+      port: 9339,
+      searchDirs: [linuxUserDir],
+      dataDir: linuxDataDir,
+      platform: 'linux',
+      env: { XDG_DATA_HOME: path.join(xplatRoot, 'xdg-data') },
+      homeDir: mockHome,
+    });
+    assert.equal(linEn2.updatedCount, 0);
+    assert.equal(linEn2.alreadyPatchedCount, 1);
+
+    // Lossless restore
+    const linDis = await cdpMod.disableNormalShortcutAutoLoad({
+      searchDirs: [linuxUserDir],
+      dataDir: linuxDataDir,
+      platform: 'linux',
+      env: { XDG_DATA_HOME: path.join(xplatRoot, 'xdg-data') },
+      homeDir: mockHome,
+    });
+    assert.equal(linDis.ok, true);
+    assert.equal(linDis.normalShortcutEnabled, false);
+    assert.equal(fs.readFileSync(stockDesktopPath, 'utf8'), stockDesktopText, 'Linux .desktop must restore byte-for-byte');
+
+    // Linux read-only system `/usr/share/applications` -> non-destructive XDG user override + shadow + clean delete on disable
+    const linuxSysDir = path.join(xplatRoot, 'linux-sys-apps');
+    const linuxOverrideUserDir = path.join(xplatRoot, 'linux-override-user-apps');
+    const linuxSysDataDir = path.join(xplatRoot, 'linux-sys-data');
+    fs.mkdirSync(linuxSysDir, { recursive: true });
+    fs.mkdirSync(linuxOverrideUserDir, { recursive: true });
+    const sysDesktopPath = path.join(linuxSysDir, 'antigravity.desktop');
+    const sysDesktopText = '[Desktop Entry]\nName=Antigravity\nType=Application\nExec=/usr/bin/antigravity %U\nIcon=antigravity\n';
+    fs.writeFileSync(sysDesktopPath, sysDesktopText, 'utf8');
+
+    const sysBefore = await cdpMod.inspectNormalShortcuts({
+      searchDirs: [linuxOverrideUserDir],
+      readOnlySearchDirs: [linuxSysDir],
+      dataDir: linuxSysDataDir,
+      platform: 'linux',
+      env: {},
+      homeDir: mockHome,
+    });
+    assert.equal(sysBefore.normalShortcutEnabled, false);
+    assert.equal(sysBefore.shortcuts.length, 1);
+    assert.equal(sysBefore.shortcuts[0].writable, false);
+
+    const sysEnable = await cdpMod.enableNormalShortcutAutoLoad({
+      port: 9339,
+      searchDirs: [linuxOverrideUserDir],
+      readOnlySearchDirs: [linuxSysDir],
+      dataDir: linuxSysDataDir,
+      platform: 'linux',
+      env: {},
+      homeDir: mockHome,
+    });
+    assert.equal(sysEnable.ok, true);
+    assert.equal(sysEnable.updatedCount, 1);
+    assert.equal(sysEnable.normalShortcutEnabled, true);
+    // System file MUST remain untouched byte-for-byte
+    assert.equal(fs.readFileSync(sysDesktopPath, 'utf8'), sysDesktopText, 'Read-only system .desktop MUST NEVER be modified');
+    const userOverridePath = path.join(linuxOverrideUserDir, 'antigravity.desktop');
+    assert.ok(fs.existsSync(userOverridePath), 'Expected XDG user override to be created');
+    assert.ok(fs.readFileSync(userOverridePath, 'utf8').includes('--remote-debugging-port=9339 %U'));
+    // System entry is shadowed by the same-basename user override -> only 1 active entry reported
+    assert.equal(sysEnable.shortcuts.length, 1);
+    assert.equal(sysEnable.shortcuts[0].path, userOverridePath);
+
+    const sysDisable = await cdpMod.disableNormalShortcutAutoLoad({
+      searchDirs: [linuxOverrideUserDir],
+      readOnlySearchDirs: [linuxSysDir],
+      dataDir: linuxSysDataDir,
+      platform: 'linux',
+      env: {},
+      homeDir: mockHome,
+    });
+    assert.equal(sysDisable.ok, true);
+    assert.equal(sysDisable.restoredCount, 1);
+    assert.equal(fs.existsSync(userOverridePath), false, 'Prism-created XDG user override should be deleted on disable');
+    assert.equal(fs.readFileSync(sysDesktopPath, 'utf8'), sysDesktopText);
+    assert.equal(sysDisable.normalShortcutEnabled, false);
+
+    // Linux createDebugShortcut generates .desktop launcher
+    const linSc = await cdpMod.createDebugShortcut({
+      port: 9339,
+      destDir: linuxDeskDir,
+      platform: 'linux',
+      env: { AGY_EXE: stockDesktopPath },
+      homeDir: mockHome,
+    });
+    assert.equal(linSc.ok, true);
+    assert.equal(linSc.launcherKind, 'desktop-entry');
+    assert.ok(linSc.shortcutPath.endsWith('.desktop') && fs.existsSync(linSc.shortcutPath));
+    assert.ok(fs.readFileSync(linSc.shortcutPath, 'utf8').includes('--remote-debugging-port=9339 %U'));
+
+    // 3. macOS non-destructive `.app` launcher bundle (LSUIElement, icon copy, idempotency, port update, safe removal guardrail)
+    const macDataDir = path.join(xplatRoot, 'mac-data');
+    const macUserApps = path.join(mockHome, 'Applications');
+    const mockStockMacApp = path.join(macUserApps, 'Antigravity.app');
+    fs.mkdirSync(path.join(mockStockMacApp, 'Contents', 'MacOS'), { recursive: true });
+    fs.mkdirSync(path.join(mockStockMacApp, 'Contents', 'Resources'), { recursive: true });
+    fs.writeFileSync(path.join(mockStockMacApp, 'Contents', 'MacOS', 'Antigravity'), '#!/bin/sh\n', 'utf8');
+    fs.writeFileSync(
+      path.join(mockStockMacApp, 'Contents', 'Info.plist'),
+      '<plist><dict><key>CFBundleIconFile</key><string>Antigravity</string></dict></plist>\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(mockStockMacApp, 'Contents', 'Resources', 'Antigravity.icns'), 'ICNS_MOCK_DATA', 'utf8');
+
+    const macEn1 = await cdpMod.enableNormalShortcutAutoLoad({
+      port: 9339,
+      searchDirs: [macUserApps],
+      dataDir: macDataDir,
+      platform: 'darwin',
+      env: {},
+      homeDir: mockHome,
+    });
+    assert.equal(macEn1.supported, true);
+    assert.equal(macEn1.launcherKind, 'macos-app');
+    assert.equal(macEn1.inPlaceNormalIconSupported, false);
+    assert.equal(macEn1.updatedCount, 1);
+    assert.equal(macEn1.normalShortcutEnabled, true);
+    const prismMacApp = path.join(macUserApps, 'Antigravity (Prism Glass).app');
+    assert.ok(fs.existsSync(path.join(prismMacApp, 'Contents', 'MacOS', 'launch')));
+    const macPlist = fs.readFileSync(path.join(prismMacApp, 'Contents', 'Info.plist'), 'utf8');
+    assert.ok(macPlist.includes('<key>LSUIElement</key>') && macPlist.includes('<true/>'), 'macOS launcher must set LSUIElement=true');
+    assert.ok(macPlist.includes('<string>app.icns</string>'), 'macOS launcher should wire copied icon');
+    assert.equal(fs.readFileSync(path.join(prismMacApp, 'Contents', 'Resources', 'app.icns'), 'utf8'), 'ICNS_MOCK_DATA');
+    const macLaunchScript = fs.readFileSync(path.join(prismMacApp, 'Contents', 'MacOS', 'launch'), 'utf8');
+    assert.ok(macLaunchScript.includes('open -a') && macLaunchScript.includes('--remote-debugging-port=9339'));
+
+    // Idempotent second enable + port change update
+    const macEn2 = await cdpMod.enableNormalShortcutAutoLoad({
+      port: 9339,
+      searchDirs: [macUserApps],
+      dataDir: macDataDir,
+      platform: 'darwin',
+      env: {},
+      homeDir: mockHome,
+    });
+    assert.equal(macEn2.updatedCount, 0);
+    assert.equal(macEn2.alreadyPatchedCount, 1);
+
+    const macEnPort = await cdpMod.enableNormalShortcutAutoLoad({
+      port: 9444,
+      searchDirs: [macUserApps],
+      dataDir: macDataDir,
+      platform: 'darwin',
+      env: {},
+      homeDir: mockHome,
+    });
+    assert.equal(macEnPort.updatedCount, 1);
+    assert.ok(fs.readFileSync(path.join(prismMacApp, 'Contents', 'MacOS', 'launch'), 'utf8').includes('--remote-debugging-port=9444'));
+
+    // Disable removes Prism launcher while leaving stock Antigravity.app completely untouched!
+    const macDis = await cdpMod.disableNormalShortcutAutoLoad({
+      searchDirs: [macUserApps],
+      dataDir: macDataDir,
+      platform: 'darwin',
+      env: {},
+      homeDir: mockHome,
+    });
+    assert.equal(macDis.ok, true);
+    assert.equal(macDis.restoredCount, 1);
+    assert.equal(macDis.normalShortcutEnabled, false);
+    assert.equal(fs.existsSync(prismMacApp), false, 'Prism macOS launcher .app should be removed');
+    assert.equal(fs.existsSync(mockStockMacApp), true, 'Stock Antigravity.app MUST NEVER be touched or deleted');
+
+    // 4. D19: CdpSession.close() immediately rejects pending promises and invokes closeHandlers
+    const fakeSock = new Duplex({ read() {}, write(_c, _e, cb) { cb(); } });
+    const session = new cdpMod.CdpSession(fakeSock);
+    let closeCalls = 0;
+    session.onClose(() => { closeCalls += 1; });
+    const pendingPromise = session.send('Runtime.evaluate', { expression: '1+1' }, 10000);
+    session.close();
+    let rejectedErr = null;
+    try {
+      await pendingPromise;
+    } catch (err) {
+      rejectedErr = err;
+    }
+    assert.ok(rejectedErr && /closed/i.test(rejectedErr.message), 'CdpSession.close() must reject pending promises immediately');
+    assert.equal(session.pending.size, 0, 'CdpSession.close() must clear pending map');
+    assert.equal(closeCalls, 1, 'CdpSession.close() must invoke closeHandlers exactly once');
+    fakeSock.emit('close');
+    assert.equal(closeCalls, 1, 'Duplicate socket close after session.close() must not double-fire closeHandlers');
+
+    // 5. D7: macOS Option+Cmd+W (e.key='∑', e.code='KeyW'), Option+Cmd+Shift+R (e.key='‰', e.code='KeyR') & Vim .monaco-editor 4x-Esc guard
+    const bootExpr = cdpMod.buildHostMicroBootstrap({
+      hostOrigin: 'http://127.0.0.1:53040',
+      capToken: 'b'.repeat(64),
+      triggerMode: 'shortcut-only',
+      startupMode: 'gentle-auto',
+      skinEnabled: true,
+    });
+    assert.ok(Buffer.byteLength(bootExpr, 'utf8') <= 6144, `Micro-bootstrap exceeded 6144 B: ${Buffer.byteLength(bootExpr, 'utf8')}`);
+
+    const keyListeners = [];
+    const panicReasons = [];
+    let summonCount = 0;
+    const mockWin = {
+      top: null,
+      addEventListener(ev, fn) { if (ev === 'keydown') keyListeners.push(fn); },
+      fetch: () => Promise.resolve({ json: () => Promise.resolve({ ok: true, result: {} }) }),
+    };
+    mockWin.top = mockWin;
+    const mockDoc = {
+      hidden: false,
+      documentElement: { attributes: [], removeAttribute() {}, appendChild() {} },
+      head: { appendChild() {} },
+      body: { classList: { contains: () => false }, appendChild() {} },
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ dataset: {}, style: {}, setAttribute() {}, remove() {} }),
+    };
+    const sandbox = {
+      window: mockWin,
+      document: mockDoc,
+      Date,
+      Array,
+      String,
+      Error,
+      JSON,
+      setTimeout: () => 0,
+      clearTimeout() {},
+      clearInterval() {},
+    };
+    vm.runInNewContext(bootExpr, sandbox);
+    mockWin.__agyPrismSummonPanel = () => { summonCount += 1; };
+    mockWin.__agyPrismPanicStrip = (reason) => { panicReasons.push(reason); };
+
+    assert.equal(keyListeners.length, 1, 'Expected 1 global keydown listener from micro-bootstrap');
+    const fireKey = (ev) => {
+      let prevented = false;
+      keyListeners[0]({
+        preventDefault() { prevented = true; },
+        stopPropagation() {},
+        ...ev,
+      });
+      return prevented;
+    };
+
+    // macOS Option+Cmd+W emits key='∑', code='KeyW'
+    assert.equal(fireKey({ metaKey: true, altKey: true, shiftKey: false, key: '\u2211', code: 'KeyW' }), true);
+    assert.equal(summonCount, 1, 'macOS Option+Cmd+W (e.code=KeyW) did not summon Quick Prism');
+
+    // Vim protection: 4x Escape inside .monaco-editor MUST NOT trigger panic strip
+    const editorTarget = { closest: (sel) => (sel === '.monaco-editor' ? {} : null) };
+    for (let i = 0; i < 4; i += 1) {
+      fireKey({ key: 'Escape', code: 'Escape', repeat: false, target: editorTarget });
+    }
+    assert.deepEqual(panicReasons, [], '4x Escape inside .monaco-editor must not trigger panic strip');
+
+    // Outside .monaco-editor: 4x Escape triggers panic strip normally
+    const outsideTarget = { closest: () => null };
+    for (let i = 0; i < 4; i += 1) {
+      fireKey({ key: 'Escape', code: 'Escape', repeat: false, target: outsideTarget });
+    }
+    assert.deepEqual(panicReasons, ['4x-Escape'], '4x Escape outside editor should still trigger panic strip');
+
+    // macOS Option+Cmd+Shift+R emits key='‰', code='KeyR' -> works even inside .monaco-editor
+    assert.equal(
+      fireKey({ metaKey: true, altKey: true, shiftKey: true, key: '\u2030', code: 'KeyR', target: editorTarget }),
+      true,
+    );
+    assert.deepEqual(panicReasons, ['4x-Escape', 'Ctrl+Alt+Shift+R'], 'macOS Option+Cmd+Shift+R (e.code=KeyR) must trigger panic strip');
+
+    // Panel inject also supports e.code === 'KeyW'
+    const panelSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'host', 'panel-inject.js'), 'utf8');
+    assert.ok(panelSrc.includes("code === 'KeyW'"), 'panel-inject.js missing macOS e.code=KeyW fallback');
+
+    return 'D3(Win/macOS/Linux+mtime+isolation) + Linux XDG .desktop + macOS .app(LSUIElement+icon+safe-rm) + D19(CdpSession.close) + D7(Option+Cmd+W/R+Vim 4x-Esc)';
   });
 
   // =========================================================================

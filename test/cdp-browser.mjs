@@ -4,18 +4,58 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const CANDIDATE_BROWSERS = [
+const WINDOWS_BROWSERS = [
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
   'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
   'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
   'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
 ];
 
+const MACOS_BROWSERS = [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+];
+
+const LINUX_BROWSERS = [
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/microsoft-edge',
+  '/usr/bin/microsoft-edge-stable',
+  '/usr/bin/brave-browser',
+  '/snap/bin/chromium',
+];
+
 export function findBrowserExecutable() {
-  for (const p of CANDIDATE_BROWSERS) {
+  for (const envKey of ['PRISM_TEST_BROWSER', 'CHROME_PATH', 'CHROMIUM_PATH']) {
+    const p = String(process.env[envKey] || '').trim();
+    if (p && fs.existsSync(p)) return p;
+  }
+  const candidates =
+    process.platform === 'win32'
+      ? WINDOWS_BROWSERS
+      : process.platform === 'darwin'
+        ? MACOS_BROWSERS
+        : LINUX_BROWSERS;
+  for (const p of candidates) {
     if (fs.existsSync(p)) return p;
   }
-  throw new Error('Neither chrome.exe nor msedge.exe found in standard Windows paths.');
+  if (process.platform !== 'win32') {
+    const names = ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge', 'brave-browser'];
+    for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+      if (!dir) continue;
+      for (const name of names) {
+        const cand = path.join(dir, name);
+        try {
+          if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand;
+        } catch { /* ignore */ }
+      }
+    }
+  }
+  throw new Error(`No supported Chrome/Chromium/Edge browser found for platform "${process.platform}". Set CHROME_PATH or PRISM_TEST_BROWSER.`);
 }
 
 export function readPngDimensions(buf) {
@@ -38,6 +78,12 @@ class PipeTransport {
     this.buffer = '';
 
     this.readStream.setEncoding('utf8');
+    this.readStream.on('error', () => {
+      this.close();
+    });
+    this.writeStream.on('error', () => {
+      this.close();
+    });
     this.readStream.on('data', (chunk) => {
       this.buffer += chunk;
       let idx;
@@ -104,9 +150,9 @@ class PipeTransport {
     });
   }
 
-  close() {
+  close(err = new Error('CDP pipe closed')) {
     for (const [, p] of this.pending) {
-      p.reject(new Error('CDP pipe closed'));
+      p.reject(err);
     }
     this.pending.clear();
   }
@@ -353,8 +399,15 @@ export async function launchHeadlessBrowser({
     { stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] },
   );
 
-  proc.stderr.on('data', () => {});
+  let stderrBuf = '';
+  proc.stderr.on('data', (chunk) => {
+    if (stderrBuf.length < 4096) stderrBuf += String(chunk || '');
+  });
   const transport = new PipeTransport(proc.stdio[3], proc.stdio[4]);
+  proc.on('exit', (code, signal) => {
+    const detail = stderrBuf.trim().slice(0, 400);
+    transport.close(new Error(`Headless browser exited early (code=${code}, signal=${signal})${detail ? `: ${detail}` : ''}`));
+  });
   const version = await transport.send('Browser.getVersion');
 
   async function openPage({ url = 'about:blank', requestHandler = null, initScript = null, width: w = width, height: h = height } = {}) {

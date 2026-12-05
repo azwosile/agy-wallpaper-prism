@@ -1952,6 +1952,22 @@ button, input, select, textarea {
   color: var(--prism-fg-2);
   word-break: break-all;
 }
+.prism-launch-cmd-box {
+  padding: 7px 10px;
+  border-radius: var(--prism-r-ctl);
+  border: 1px solid var(--prism-border-hairline);
+  background: var(--prism-ctl-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.prism-launch-cmd-code {
+  font-family: var(--prism-font-mono);
+  font-size: 11px;
+  color: var(--prism-fg);
+  word-break: break-all;
+  user-select: all;
+}
 
 /* Full-Height Left Rail Cards (.mini-poster-overlay lives in ./styles/preview.css) */
 .prism-rail-optics-card {
@@ -8061,15 +8077,33 @@ const DICT = Object.freeze({
     // Host & System
     'host.title': 'Antigravity 宿主连接状态',
     'host.autostartTitle': '普通快捷方式自启与冷启动自动恢复',
+    'host.autostartTitleLinux': '桌面启动器自启与冷启动自动恢复 (.desktop)',
+    'host.autostartTitleMac': 'macOS 原生 CDP 启动器与自动恢复 (.app)',
+    'host.autostartNativeActive': '已通过宿主原生 DevToolsActivePort 自动连接，无需修改快捷方式',
+    'host.autostartNativeHint': '当前 Antigravity 已原生暴露 CDP 调试端口，保持默认启动方式即可；下方配置仅作为按需兜底选项。',
     'host.autostartReady': '普通快捷方式自启已就绪（下次正常打开 Antigravity 即自动加载整窗玻璃皮肤与上次设置）',
+    'host.autostartReadyLinux': '用户级 XDG 覆写已就绪（~/.local/share/applications，绝不修改系统文件），下次从应用菜单正常打开即自动生效',
+    'host.autostartReadyMac': '原生启动器 Antigravity (Prism Glass).app 已就绪（零修改原 App 签名），请从 Spotlight 启动或拖至 Dock',
     'host.autostartPending': '尚未开启普通快捷方式自启（当前无需重启对话，一键配置后下次正常启动即生效）',
+    'host.autostartPendingLinux': '尚未配置用户级 .desktop 覆写（免 sudo、绝不修改 /usr/share/applications，随时可一键无损还原）',
+    'host.autostartPendingMac': '为保护 macOS 代码签名与系统权限，插件不会修改原 Antigravity.app；可一键生成原生启动器或用终端命令启动',
     'host.enableAutostart': '一键开启普通快捷方式自动加载（不中断当前对话）',
+    'host.enableAutostartLinux': '一键配置用户级 .desktop 自动加载（免 sudo）',
+    'host.enableAutostartMac': '一键生成 macOS 原生启动器 (~/Applications)',
     'host.disableAutostart': '还原普通快捷方式默认启动参数',
-    'host.autostartEnabledToast': '已为普通快捷方式写入调试端口并备份原参数，下次直接打开 Antigravity 即可自动生效！',
-    'host.autostartDisabledToast': '已从备份无损还原普通快捷方式默认参数',
+    'host.disableAutostartLinux': '还原默认 .desktop 启动配置',
+    'host.disableAutostartMac': '移除 Prism 生成的 macOS 启动器',
+    'host.autostartEnabledToast': '已为启动器写入调试端口并保存备份，下次打开即可自动生效！',
+    'host.autostartDisabledToast': '已无损还原默认启动配置',
     'host.autoRestoreReady': '上次设置自动恢复已开启（冷启动后台 Sidecar 自动挂载，无需手动点开面板）',
     'host.createShortcut': '另存独立快捷方式 (Antigravity Prism Glass.lnk)',
+    'host.createShortcutLinux': '另存桌面启动器 (Antigravity Prism Glass.desktop)',
+    'host.createShortcutMac': '另存桌面启动器 (Antigravity Prism Glass.app)',
     'host.shortcutCreated': '快捷方式已生成，下次通过该快捷方式启动即可自动启用整窗玻璃皮肤',
+    'host.cliLaunchLabel': '终端启动命令',
+    'host.copyLaunchCmd': '复制命令',
+    'host.copyLaunchCmdToast': '启动命令已复制到剪贴板',
+    'host.activePortSourceLabel': 'CDP 端口来源',
     'host.triggerMode': '宿主内快捷面板入口 (Ctrl+Alt+W)',
     'host.trigger.both': '底栏胶囊 + 角落微标',
     'host.trigger.pill': '仅输入框底栏胶囊',
@@ -8087,7 +8121,7 @@ const DICT = Object.freeze({
     'host.liveBootDelay': '启动稳定等待',
     'host.liveBootDelayHint': '宿主窗口交互就绪后等待 {sec}s 再温和挂载',
     'host.panicShortcutTitle': '紧急剥离快捷键',
-    'host.panicShortcutHint': '任意时刻按 Ctrl+Alt+Shift+R 或连按 4 次 Esc 即可瞬时剥离全部棱镜图层并恢复原生外观',
+    'host.panicShortcutHint': '任意时刻按 Ctrl+Alt+Shift+R（macOS: ⌥⌘⇧R）或在编辑器外连按 4 次 Esc 即可瞬时剥离全部棱镜图层并恢复原生外观',
     'host.wakeBannerTitle': '纯手动按需唤醒待机中',
     'host.wakeBannerDesc': '本次冷启动保持 100% 原生零注入，点击右侧按钮即可温和点亮壁纸与棱镜皮肤。',
     'host.wakeNow': '✨ 立即温和唤醒棱镜皮肤',
@@ -8607,15 +8641,33 @@ const DICT = Object.freeze({
     // Host & System
     'host.title': 'Antigravity Host Connection',
     'host.autostartTitle': 'Normal Shortcut Auto-Load & Cold-Boot Restore',
+    'host.autostartTitleLinux': 'Desktop Entry Auto-Load & Cold-Boot Restore (.desktop)',
+    'host.autostartTitleMac': 'macOS Native CDP Launcher & Auto-Restore (.app)',
+    'host.autostartNativeActive': 'Connected automatically via native host DevToolsActivePort — no shortcut changes needed',
+    'host.autostartNativeHint': 'Antigravity already exposes a native CDP port on this machine. Keep your stock launcher untouched, or use the optional fallback below if needed later.',
     'host.autostartReady': 'Normal Shortcut Auto-Load Ready (next normal Antigravity launch loads Prism glass & last settings automatically)',
+    'host.autostartReadyLinux': 'User XDG override ready (~/.local/share/applications, zero system files modified) — next normal launch loads Prism automatically',
+    'host.autostartReadyMac': 'Native Antigravity (Prism Glass).app launcher ready (stock App signature untouched) — launch from Spotlight or pin to Dock',
     'host.autostartPending': 'Normal Shortcut Auto-Load Not Enabled Yet (enable now without interrupting this session; takes effect on next launch)',
+    'host.autostartPendingLinux': 'User .desktop override not configured yet (no sudo, never modifies /usr/share/applications, 1-click lossless restore)',
+    'host.autostartPendingMac': 'To preserve macOS code signing and permissions, Prism never modifies stock Antigravity.app — create a native launcher app or use the CLI command below',
     'host.enableAutostart': 'Enable Normal Shortcut Auto-Load (Zero Interruption)',
+    'host.enableAutostartLinux': 'Enable User .desktop Auto-Load (No sudo)',
+    'host.enableAutostartMac': 'Create macOS Native Launcher (~/Applications)',
     'host.disableAutostart': 'Restore Stock Normal Shortcut Arguments',
-    'host.autostartEnabledToast': 'Normal shortcuts updated with backup saved — next normal launch loads Prism automatically!',
-    'host.autostartDisabledToast': 'Restored original stock arguments on normal shortcuts from backup',
+    'host.disableAutostartLinux': 'Restore Stock .desktop Launch Entry',
+    'host.disableAutostartMac': 'Remove Prism macOS Launcher App',
+    'host.autostartEnabledToast': 'Launcher updated with backup saved — next launch loads Prism automatically!',
+    'host.autostartDisabledToast': 'Restored stock launcher configuration cleanly',
     'host.autoRestoreReady': 'Auto-Restore Last Settings Active (Sidecar boots automatically on launch without opening panel)',
     'host.createShortcut': 'Create Separate Shortcut (Antigravity Prism Glass.lnk)',
+    'host.createShortcutLinux': 'Create Desktop Launcher (Antigravity Prism Glass.desktop)',
+    'host.createShortcutMac': 'Create Desktop Launcher (Antigravity Prism Glass.app)',
     'host.shortcutCreated': 'Shortcut created! Launch Antigravity with it for automatic whole-window glass.',
+    'host.cliLaunchLabel': 'Terminal Launch Command',
+    'host.copyLaunchCmd': 'Copy',
+    'host.copyLaunchCmdToast': 'Launch command copied to clipboard',
+    'host.activePortSourceLabel': 'CDP Port Source',
     'host.triggerMode': 'In-Host Quick Popover Trigger (Ctrl+Alt+W)',
     'host.trigger.both': 'Footer Pill + Corner Orb',
     'host.trigger.pill': 'Composer Footer Pill Only',
@@ -8633,7 +8685,7 @@ const DICT = Object.freeze({
     'host.liveBootDelay': 'Boot Settle Delay',
     'host.liveBootDelayHint': 'Settle {sec}s after Hub ready before gentle mount',
     'host.panicShortcutTitle': 'Emergency Strip Shortcut',
-    'host.panicShortcutHint': 'Press Ctrl+Alt+Shift+R or 4× Esc anytime to strip all Prism layers immediately and restore stock UI',
+    'host.panicShortcutHint': 'Press Ctrl+Alt+Shift+R (macOS: ⌥⌘⇧R) or 4× Esc outside code editors anytime to strip all Prism layers immediately and restore stock UI',
     'host.wakeBannerTitle': 'Manual On-Demand Mode — Skin Standby',
     'host.wakeBannerDesc': 'Antigravity booted 100% stock with zero injection. Click Wake to gently mount Prism now.',
     'host.wakeNow': '✨ Wake & Mount Prism Now',
@@ -9203,6 +9255,14 @@ const store = {
   saveError: '',
   lastStateRev: 0,
   autostart: {
+    supported: true,
+    platform: '',
+    launcherKind: 'lnk',
+    inPlaceNormalIconSupported: true,
+    cliLaunchCommand: '',
+    activePortFile: '',
+    activePort: null,
+    nativeActivePortDetected: false,
     normalShortcutEnabled: false,
     anyShortcutEnabled: false,
     patchedShortcuts: [],
@@ -10356,6 +10416,35 @@ function ingestServerState(payload, { forceConfig = false } = {}) {
 
   const autoSrc = (s.autostart && typeof s.autostart === 'object' ? s.autostart : null) || {};
   const hsSrc = (s.hostStatus && typeof s.hostStatus === 'object' ? s.hostStatus : null) || {};
+  if ('supported' in autoSrc || 'supported' in hsSrc) {
+    store.autostart.supported = (autoSrc.supported ?? hsSrc.supported) !== false;
+  }
+  if (typeof (autoSrc.platform || hsSrc.platform) === 'string' && (autoSrc.platform || hsSrc.platform)) {
+    store.autostart.platform = String(autoSrc.platform || hsSrc.platform);
+  }
+  if (typeof (autoSrc.launcherKind || hsSrc.launcherKind) === 'string' && (autoSrc.launcherKind || hsSrc.launcherKind)) {
+    store.autostart.launcherKind = String(autoSrc.launcherKind || hsSrc.launcherKind);
+  }
+  if ('inPlaceNormalIconSupported' in autoSrc || 'inPlaceNormalIconSupported' in hsSrc) {
+    store.autostart.inPlaceNormalIconSupported = Boolean(
+      autoSrc.inPlaceNormalIconSupported ?? hsSrc.inPlaceNormalIconSupported,
+    );
+  }
+  if (typeof (autoSrc.cliLaunchCommand || hsSrc.cliLaunchCommand) === 'string') {
+    const cmd = String(autoSrc.cliLaunchCommand || hsSrc.cliLaunchCommand || '');
+    if (cmd) store.autostart.cliLaunchCommand = cmd;
+  }
+  if ('activePortFile' in autoSrc || 'activePortFile' in hsSrc) {
+    store.autostart.activePortFile = String(hsSrc.activePortFile || autoSrc.activePortFile || '');
+  }
+  if ('activePort' in autoSrc) {
+    store.autostart.activePort = autoSrc.activePort ? Number(autoSrc.activePort) : null;
+  }
+  if ('nativeActivePortDetected' in autoSrc || 'nativeActivePortDetected' in hsSrc || hsSrc.portSource === 'active-port-file') {
+    store.autostart.nativeActivePortDetected = Boolean(
+      autoSrc.nativeActivePortDetected || hsSrc.nativeActivePortDetected || hsSrc.portSource === 'active-port-file',
+    );
+  }
   if ('normalShortcutEnabled' in s || 'normalShortcutEnabled' in autoSrc || 'normalShortcutEnabled' in hsSrc) {
     store.autostart.normalShortcutEnabled = Boolean(
       s.normalShortcutEnabled ?? autoSrc.normalShortcutEnabled ?? hsSrc.normalShortcutEnabled,
@@ -16142,6 +16231,41 @@ function renderUpdateReconnectOverlay() {
     </div>
   `;
 }
+
+function resolveAutostartCopy(auto = {}) {
+  const kind = auto.launcherKind || (auto.platform === 'linux' ? 'desktop-entry' : auto.platform === 'darwin' ? 'macos-app' : 'lnk');
+  if (kind === 'desktop-entry') {
+    return {
+      kind,
+      title: tr('host.autostartTitleLinux'),
+      ready: tr('host.autostartReadyLinux'),
+      pending: tr('host.autostartPendingLinux'),
+      enable: tr('host.enableAutostartLinux'),
+      disable: tr('host.disableAutostartLinux'),
+      createShortcut: tr('host.createShortcutLinux'),
+    };
+  }
+  if (kind === 'macos-app') {
+    return {
+      kind,
+      title: tr('host.autostartTitleMac'),
+      ready: tr('host.autostartReadyMac'),
+      pending: tr('host.autostartPendingMac'),
+      enable: tr('host.enableAutostartMac'),
+      disable: tr('host.disableAutostartMac'),
+      createShortcut: tr('host.createShortcutMac'),
+    };
+  }
+  return {
+    kind: 'lnk',
+    title: tr('host.autostartTitle'),
+    ready: tr('host.autostartReady'),
+    pending: tr('host.autostartPending'),
+    enable: tr('host.enableAutostart'),
+    disable: tr('host.disableAutostart'),
+    createShortcut: tr('host.createShortcut'),
+  };
+}
 function renderAutostartBannerHtml() {
   const out = [];
   const updateBanner = renderUpdateBannerHtml();
@@ -16188,20 +16312,21 @@ function renderAutostartBannerHtml() {
   }
 
   const attached = isHostAttached();
-  if (!canaryTripped && !isManualSleeping && !attached && !store.autostart.bannerDismissed) {
+  if (!canaryTripped && !isManualSleeping && !attached && !store.autostart.bannerDismissed && store.autostart.supported !== false) {
     const ready = Boolean(store.autostart.normalShortcutEnabled);
+    const copy = resolveAutostartCopy(store.autostart);
     out.push(`
       <div class="prism-autostart-banner" data-tone="${ready ? 'ready' : 'pending'}">
         <div style="display:flex;align-items:center;gap:7px;min-width:0;flex:1 1 220px">
           <span class="prism-status-dot" style="background:${ready ? 'var(--prism-ok)' : 'var(--prism-warn)'}"></span>
-          <span style="overflow:hidden;text-overflow:ellipsis">${esc(ready ? tr('host.autostartReady') : tr('host.autostartPending'))}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis">${esc(ready ? copy.ready : copy.pending)}</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
           ${
             !ready
               ? `<button type="button" class="prism-btn prism-btn-sm prism-btn-primary"
                          data-action="set-autostart" data-enabled="true" ${store.autostart.busy ? 'disabled' : ''}>
-                   ⚡ ${esc(tr('host.enableAutostart'))}
+                   ⚡ ${esc(copy.enable)}
                  </button>`
               : `<button type="button" class="prism-btn prism-btn-sm" data-action="switch-tab" data-tab="system">
                    ✓ ${esc(curLocale() === 'zh' ? '查看自启详情' : 'Details')}
@@ -16223,7 +16348,14 @@ function renderSystemTab() {
   const attached = isHostAttached(hs);
   const port = hs.cdpPort || hs.port || store.config.debugPort || DEFAULT_DEBUG_PORT;
   const auto = store.autostart;
+  const copy = resolveAutostartCopy(auto);
   const normalReady = Boolean(auto.normalShortcutEnabled);
+  const activePortFile = String(hs.activePortFile || auto.activePortFile || '');
+  const nativeAutoConnected = Boolean(
+    attached && !normalReady && (hs.portSource === 'active-port-file' || auto.nativeActivePortDetected || activePortFile),
+  );
+  const autostartCardOk = normalReady || nativeAutoConnected;
+  const showCliLaunchCmd = Boolean(auto.cliLaunchCommand) && (copy.kind === 'macos-app' || copy.kind === 'desktop-entry' || !attached);
   const startupMode = STARTUP_MODES.includes(store.config.startupMode) ? store.config.startupMode : 'gentle-auto';
   const bootDelaySec = Math.min(5.0, Math.max(0.5, Number(store.config.liveBootDelay ?? DEFAULT_CONFIG.liveBootDelay ?? 1.5)));
   const canaryState = CANARY_STATES.includes(store.canary?.state) ? store.canary.state : 'idle';
@@ -16478,20 +16610,30 @@ function renderSystemTab() {
     </div>
 
     <!-- Normal Shortcut Auto-Load & Cold-Boot Auto-Restore Card -->
-    <div id="prism-autostart-card" class="prism-card" style="display:flex;flex-direction:column;gap:10px;border-color:${normalReady ? 'rgba(var(--prism-ok-rgb),0.45)' : 'rgba(var(--prism-warn-rgb),0.45)'}">
+    ${
+      auto.supported === false
+        ? ''
+        : `
+    <div id="prism-autostart-card" class="prism-card" style="display:flex;flex-direction:column;gap:10px;border-color:${autostartCardOk ? 'rgba(var(--prism-ok-rgb),0.45)' : 'rgba(var(--prism-warn-rgb),0.45)'}">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <div style="display:flex;align-items:center;gap:8px">
-          <span class="prism-status-dot" style="background:${normalReady ? 'var(--prism-ok)' : 'var(--prism-warn)'}"></span>
-          <strong style="font-size:13px">${esc(tr('host.autostartTitle'))}</strong>
+          <span class="prism-status-dot" style="background:${autostartCardOk ? 'var(--prism-ok)' : 'var(--prism-warn)'}"></span>
+          <strong style="font-size:13px">${esc(copy.title)}</strong>
         </div>
-        <span class="prism-kind-badge" style="color:${normalReady ? 'var(--prism-ok)' : 'var(--prism-warn)'};border-color:${normalReady ? 'rgba(var(--prism-ok-rgb),0.45)' : 'rgba(var(--prism-warn-rgb),0.45)'};background:${normalReady ? 'rgba(var(--prism-ok-rgb),0.14)' : 'rgba(var(--prism-warn-rgb),0.14)'}">
-          ${normalReady ? '✓ AUTOSTART READY' : '◌ PENDING'}
+        <span class="prism-kind-badge" style="color:${autostartCardOk ? 'var(--prism-ok)' : 'var(--prism-warn)'};border-color:${autostartCardOk ? 'rgba(var(--prism-ok-rgb),0.45)' : 'rgba(var(--prism-warn-rgb),0.45)'};background:${autostartCardOk ? 'rgba(var(--prism-ok-rgb),0.14)' : 'rgba(var(--prism-warn-rgb),0.14)'}">
+          ${normalReady ? '✓ AUTOSTART READY' : nativeAutoConnected ? '✓ NATIVE CDP READY' : '◌ PENDING'}
         </span>
       </div>
 
       <div style="font-size:12px;color:var(--prism-fg-2);line-height:1.45">
-        ${esc(normalReady ? tr('host.autostartReady') : tr('host.autostartPending'))}
+        ${esc(normalReady ? copy.ready : nativeAutoConnected ? tr('host.autostartNativeActive') : copy.pending)}
       </div>
+
+      ${
+        nativeAutoConnected
+          ? `<div class="prism-ctl-hint" style="line-height:1.45">${esc(tr('host.autostartNativeHint'))}</div>`
+          : ''
+      }
 
       <div id="prism-autorestore-badge" class="prism-autorestore-strip">
         <span style="color:${startupMode === 'manual' ? 'var(--prism-accent)' : 'var(--prism-ok)'};font-weight:700">${startupMode === 'manual' ? '❖' : '✓'}</span>
@@ -16527,34 +16669,50 @@ function renderSystemTab() {
           : ''
       }
 
+      ${
+        showCliLaunchCmd
+          ? `
+        <div class="prism-launch-cmd-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span class="prism-kv-k">${esc(tr('host.cliLaunchLabel'))}</span>
+            <button type="button" class="prism-btn prism-btn-sm" data-action="copy-launch-cmd">📋 ${esc(tr('host.copyLaunchCmd'))}</button>
+          </div>
+          <code class="prism-launch-cmd-code">${esc(auto.cliLaunchCommand)}</code>
+        </div>
+      `
+          : ''
+      }
+
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
         ${
           !normalReady
             ? `
-          <button type="button" class="prism-btn prism-btn-primary" data-action="set-autostart" data-enabled="true" ${auto.busy ? 'disabled' : ''}>
-            ⚡ ${esc(tr('host.enableAutostart'))}
+          <button type="button" class="prism-btn ${nativeAutoConnected ? '' : 'prism-btn-primary'}" data-action="set-autostart" data-enabled="true" ${auto.busy ? 'disabled' : ''}>
+            ⚡ ${esc(copy.enable)}
           </button>
         `
             : `
           <button type="button" class="prism-btn" data-action="set-autostart" data-enabled="true" ${auto.busy ? 'disabled' : ''}>
-            ✓ ${esc(isZh ? '重新校验并同步快捷方式' : 'Re-verify Normal Shortcuts')}
+            ✓ ${esc(isZh ? '重新校验并同步启动器' : 'Re-verify Launcher')}
           </button>
         `
         }
-        <button type="button" class="prism-btn" data-action="refresh-autostart">↻ ${esc(isZh ? '刷新自启检测' : 'Check Shortcuts')}</button>
+        <button type="button" class="prism-btn" data-action="refresh-autostart">↻ ${esc(isZh ? '刷新自启检测' : 'Check Launchers')}</button>
       </div>
 
       ${
         normalReady || (auto.patchedShortcuts && auto.patchedShortcuts.length > 0)
           ? renderConfirmRow({
               confirmKey: 'autostart:disable',
-              label: tr('host.disableAutostart'),
-              btnLabel: tr('host.disableAutostart'),
+              label: copy.disable,
+              btnLabel: copy.disable,
               action: 'exec-disable-autostart',
             })
           : ''
       }
     </div>
+    `
+    }
 
     <!-- Live CDP Host Connection Card -->
     <div class="prism-card" style="display:flex;flex-direction:column;gap:10px">
@@ -16585,9 +16743,15 @@ function renderSystemTab() {
         </div>
       </div>
 
+      ${
+        activePortFile
+          ? `<div class="prism-ctl-hint" style="word-break:break-all;font-family:var(--prism-font-mono);font-size:10.5px">${esc(tr('host.activePortSourceLabel'))}: ${esc(activePortFile)}</div>`
+          : ''
+      }
+
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
         <button type="button" class="prism-btn" data-action="create-shortcut">
-          🔗 ${esc(tr('host.createShortcut'))}
+          🔗 ${esc(copy.createShortcut)}
         </button>
         ${
           !store.skinEnabled
@@ -21324,6 +21488,27 @@ function bootPrismStudioApp() {
             showToast(`${tr('host.shortcutCreated')}${res.shortcutPath ? ` (${res.shortcutPath})` : ''}`, 'ok', 5500);
           } catch (err) {
             showToast(err.message || 'Shortcut creation failed', 'danger');
+          }
+          break;
+        }
+        case 'copy-launch-cmd': {
+          const cmd = String(store.autostart.cliLaunchCommand || '').trim();
+          if (!cmd) break;
+          try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+              await navigator.clipboard.writeText(cmd);
+            } else {
+              const ta = document.createElement('textarea');
+              ta.value = cmd;
+              ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              ta.remove();
+            }
+            showToast(tr('host.copyLaunchCmdToast'), 'ok', 2800);
+          } catch {
+            showToast(cmd, 'info', 4500);
           }
           break;
         }

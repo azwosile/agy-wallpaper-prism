@@ -81,9 +81,13 @@ node scripts/install-local.mjs
 ### 3. 快速开始与使用指南
 
 1. **打开工作台面板**：在对话中点击 [Wallpaper Prism](sidecar://agy-wallpaper-prism/prism_studio/)，或在右侧辅助栏点击 **`+ -> Plugins -> Wallpaper Prism`**（未开启 CDP 时壁纸库与预览依然立即可用）。
-2. **开启普通快捷方式自动加载（一次性，不中断当前对话）**：
-   - 在工作台顶部或 **宿主与系统** 标签页点击 **`⚡ 一键开启普通快捷方式自动加载（不中断当前对话）`**（或执行 `npm run enable-autostart`）。
-   - 插件会自动备份原参数并在桌面/开始菜单/任务栏的 `Antigravity.lnk` 上写入 `--remote-debugging-port=9339`；此后每次从普通图标启动 Antigravity 都会自动恢复上次壁纸与玻璃皮肤。
+2. **开启自动加载（按需一次性，不中断当前对话；支持 Windows / Linux / macOS）**：
+   - 若您的 Antigravity 已原生暴露 `DevToolsActivePort`（Windows `%APPDATA%/Antigravity`、macOS `~/Library/Application Support/Antigravity`、Linux `$XDG_CONFIG_HOME/Antigravity` / `~/.config/Antigravity` / Flatpak / Snap，或环境变量 `AGY_BROWSER_ACTIVE_PORT_FILE`），插件会零配置自动连接，无需改动任何快捷方式。
+   - 若宿主默认未开启调试端口，可在工作台顶部或 **宿主与系统** 标签页点击一键启用（或执行 `npm run enable-autostart`）：
+     - **Windows**：自动备份原参数并为 `Antigravity.lnk` 写入 `--remote-debugging-port=9339`；
+     - **Linux**：按 FreeDesktop XDG 规范写入用户级覆写 `~/.local/share/applications/antigravity.desktop`（免 `sudo`、绝不修改系统 `/usr/share/applications`）；
+     - **macOS**：在 `~/Applications/Antigravity (Prism Glass).app` 生成原生启动器（零修改 `/Applications/Antigravity.app` 代码签名，可从 Spotlight 启动或固定至 Dock，也可直接用 `open -a "Antigravity" --args --remote-debugging-port=9339` 启动）。
+   - 以上所有配置均可随时通过工作台或 `npm run disable-autostart` 一键无损还原。
 3. **切换壁纸、5 大场景预设与 Quick Prism（`Ctrl+Alt+W`）**：
    - 支持 **Steam Wallpaper Engine (`431960`)** 创意工坊与官方项目自动发现、`customFolders` 递归 4 层扫描、拖拽上传（上限 `512 MB`，SHA-256 自动去重）、多图幻灯片、`MP4/WebM/MOV/MKV`（含 4K60 MSE 字节流与无音轨解锁重挂载）、`web` 交互壁纸及 `scene.pkg` 高清 `.tex` 提取播放，支持定时或「视频播完即换」轮播列表。
    - 按 **`Ctrl+Alt+W`** 或点击输入框底栏 **`◆ Prism`** 胶囊（或角落微标）呼出 **Quick Prism 快捷浮窗**，随时切壁纸、调音量、在行内循环切换各组件玻璃材质风格，或一键应用 5 大场景预设（`清透无雾 Crisp Glass` / `通透流光 Crystal` / `浮岛画境 Islands` / `沉静柔焦 Focus` / `极简省电 Eco`）。
@@ -97,11 +101,11 @@ node scripts/install-local.mjs
 
 | 快捷键 / 手势 | 作用 |
 |---|---|
-| `Ctrl+Alt+W` | 唤起 / 收起宿主内 **Quick Prism 快捷浮窗** |
+| `Ctrl+Alt+W`（macOS: `⌥⌘W`） | 唤起 / 收起宿主内 **Quick Prism 快捷浮窗** |
 | `Shift+Click` 或中键点击 `#agy-prism-pill` | 一键软启用 / 软停用全窗皮肤与壁纸（`<50ms` 无损切换） |
 | 拾取模式中 `左键` | 选中高亮的 Antigravity 真实区域（12 区域）并聚焦属性检查器 |
 | 拾取模式中 `Esc` / `右键` | 取消真实宿主区域拾取（优先于关闭编辑器弹窗） |
-| `Ctrl+Alt+Shift+R` 或连续 `4× Esc` | 紧急逃生舱：立即剥离全部 `#agy-prism-*` 图层并恢复原生外观 |
+| `Ctrl+Alt+Shift+R`（macOS: `⌥⌘⇧R`）或编辑器外连续 `4× Esc` | 紧急逃生舱：立即剥离全部 `#agy-prism-*` 图层并恢复原生外观 |
 
 ---
 
@@ -147,8 +151,8 @@ agy-wallpaper-prism/
 | `npm run status` | `node host/cli.mjs status` | 只读检查 Sidecar、CDP、快捷方式、金丝雀与当前壁纸状态 |
 | `npm run wake` | `node host/cli.mjs wake` | 温和唤醒并重新挂载宿主皮肤 |
 | `npm run reset-canary` | `node host/cli.mjs reset-canary` | 清除启动金丝雀 `tripped` 熔断状态并恢复启用 |
-| `npm run enable-autostart` | `node host/cli.mjs enable-autostart` | 为普通快捷方式备份并写入 `--remote-debugging-port=9339` |
-| `npm run disable-autostart` | `node host/cli.mjs disable-autostart` | 从备份无损还原普通快捷方式启动参数 |
+| `npm run enable-autostart` | `node host/cli.mjs enable-autostart` | 配置 `--remote-debugging-port=9339` 启动器（Win `.lnk` / Linux XDG `.desktop` / macOS `.app`） |
+| `npm run disable-autostart` | `node host/cli.mjs disable-autostart` | 无损还原默认启动器 / 移除 Prism 创建的覆写与启动器 |
 | `npm run restore` | `node host/cli.mjs restore` | 干净剥离皮肤并设置 `skinEnabled=false` |
 
 更多 CLI 子命令：`node host/cli.mjs preset <crisp|crystal|islands|focus|eco>` 与 `node host/cli.mjs create-shortcut [--port 9339]`。
@@ -259,9 +263,13 @@ node scripts/install-local.mjs
 ### 3. Quick Start & Usage
 
 1. **Open Studio Aux Pane**: Click [Wallpaper Prism](sidecar://agy-wallpaper-prism/prism_studio/) in chat (or **Auxiliary Pane -> `+` -> Plugins -> Wallpaper Prism**).
-2. **Enable Normal-Shortcut Auto-Load (One-Time, Zero Session Disruption)**:
-   - Click **`Enable Normal Shortcut Auto-Load (Zero Interruption)`** in Studio's **Host & System** tab (or run `npm run enable-autostart`).
-   - Backs up stock shortcut arguments and appends `--remote-debugging-port=9339` to your standard `Antigravity.lnk` icons so every future normal launch restores your glass skin and wallpaper automatically.
+2. **Enable Auto-Load (Optional One-Time, Zero Session Disruption; Windows / Linux / macOS)**:
+   - If your Antigravity build already exposes a native `DevToolsActivePort` (Windows `%APPDATA%/Antigravity`, macOS `~/Library/Application Support/Antigravity`, Linux `$XDG_CONFIG_HOME/Antigravity` / `~/.config/Antigravity` / Flatpak / Snap, or `AGY_BROWSER_ACTIVE_PORT_FILE`), Prism connects automatically with zero launcher changes.
+   - Otherwise, click the 1-click button in Studio's **Host & System** tab (or run `npm run enable-autostart`):
+     - **Windows**: Backs up stock arguments and patches `Antigravity.lnk` with `--remote-debugging-port=9339`;
+     - **Linux**: Writes a user-level FreeDesktop XDG override at `~/.local/share/applications/antigravity.desktop` (no `sudo`, never modifies `/usr/share/applications`);
+     - **macOS**: Generates a native `~/Applications/Antigravity (Prism Glass).app` launcher (never touches `/Applications/Antigravity.app` code signing — launch from Spotlight, pin to Dock, or run `open -a "Antigravity" --args --remote-debugging-port=9339`).
+   - All launcher changes are 1-click reversible via Studio or `npm run disable-autostart`.
 3. **Explore Media, 5 Scene Presets & Quick Prism (`Ctrl+Alt+W`)**:
    - Auto-discovers **Steam Wallpaper Engine (`431960`)**, scans `customFolders` up to depth 4, supports `512 MB` SHA-256 deduplicated drag-and-drop uploads, slideshows, `.mp4/.webm/.mov/.mkv` (including 4K60 MSE streaming + unmute remount), sandboxed `web` wallpapers, `scene.pkg` HD `.tex` extraction, and timer/`videoEnd` rotation playlists.
    - Press **`Ctrl+Alt+W`** or click the **`◆ Prism`** composer-footer pill / corner orb to switch wallpapers, adjust volume, cycle per-component Glass Styles inline, or apply any of the 5 scene presets (**`Crisp Glass`**, `Crystal`, `Islands`, `Focus`, `Eco`).
@@ -273,11 +281,11 @@ node scripts/install-local.mjs
 
 | Shortcut / Gesture | Action |
 |---|---|
-| `Ctrl+Alt+W` | Toggle the in-host **Quick Prism Popover** |
+| `Ctrl+Alt+W` (macOS: `⌥⌘W`) | Toggle the in-host **Quick Prism Popover** |
 | `Shift+Click` or middle-click `#agy-prism-pill` | Instant 1-click soft-enable / soft-disable (`<50ms` toggle) |
 | `Left-Click` while picking | Pick highlighted live Antigravity region (12 regions) & focus inspector |
 | `Esc` / `Right-Click` while picking | Cancel live region picker (checked before closing Visual Editor modal) |
-| `Ctrl+Alt+Shift+R` or `4× Esc` | Emergency panic strip: removes all `#agy-prism-*` layers immediately |
+| `Ctrl+Alt+Shift+R` (macOS: `⌥⌘⇧R`) or `4× Esc` outside code editors | Emergency panic strip: removes all `#agy-prism-*` layers immediately |
 
 ---
 
@@ -323,8 +331,8 @@ All commands align verbatim with `package.json` (requires Node.js `>= 22.0.0`):
 | `npm run status` | `node host/cli.mjs status` | Read-only diagnostic report (Sidecar, CDP, shortcuts, canary, active item) |
 | `npm run wake` | `node host/cli.mjs wake` | Gently wake and mount the Prism skin |
 | `npm run reset-canary` | `node host/cli.mjs reset-canary` | Clear tripped Boot Canary Safe Mode and re-enable skin |
-| `npm run enable-autostart` | `node host/cli.mjs enable-autostart` | Back up and patch normal shortcuts with `--remote-debugging-port=9339` |
-| `npm run disable-autostart` | `node host/cli.mjs disable-autostart` | Restore original shortcut arguments from backup |
+| `npm run enable-autostart` | `node host/cli.mjs enable-autostart` | Configure `--remote-debugging-port=9339` launcher (Win `.lnk` / Linux XDG `.desktop` / macOS `.app`) |
+| `npm run disable-autostart` | `node host/cli.mjs disable-autostart` | Losslessly restore stock shortcuts / remove Prism-created overrides & launchers |
 | `npm run restore` | `node host/cli.mjs restore` | Cleanly strip skin and set `skinEnabled=false` |
 
 Additional direct CLI commands: `node host/cli.mjs preset <crisp|crystal|islands|focus|eco>` and `node host/cli.mjs create-shortcut [--port 9339]`.

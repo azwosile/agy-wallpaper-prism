@@ -298,6 +298,14 @@ export const store = {
   saveError: '',
   lastStateRev: 0,
   autostart: {
+    supported: true,
+    platform: '',
+    launcherKind: 'lnk',
+    inPlaceNormalIconSupported: true,
+    cliLaunchCommand: '',
+    activePortFile: '',
+    activePort: null,
+    nativeActivePortDetected: false,
     normalShortcutEnabled: false,
     anyShortcutEnabled: false,
     patchedShortcuts: [],
@@ -1482,6 +1490,35 @@ export function ingestServerState(payload, { forceConfig = false } = {}) {
 
   const autoSrc = (s.autostart && typeof s.autostart === 'object' ? s.autostart : null) || {};
   const hsSrc = (s.hostStatus && typeof s.hostStatus === 'object' ? s.hostStatus : null) || {};
+  if ('supported' in autoSrc || 'supported' in hsSrc) {
+    store.autostart.supported = (autoSrc.supported ?? hsSrc.supported) !== false;
+  }
+  if (typeof (autoSrc.platform || hsSrc.platform) === 'string' && (autoSrc.platform || hsSrc.platform)) {
+    store.autostart.platform = String(autoSrc.platform || hsSrc.platform);
+  }
+  if (typeof (autoSrc.launcherKind || hsSrc.launcherKind) === 'string' && (autoSrc.launcherKind || hsSrc.launcherKind)) {
+    store.autostart.launcherKind = String(autoSrc.launcherKind || hsSrc.launcherKind);
+  }
+  if ('inPlaceNormalIconSupported' in autoSrc || 'inPlaceNormalIconSupported' in hsSrc) {
+    store.autostart.inPlaceNormalIconSupported = Boolean(
+      autoSrc.inPlaceNormalIconSupported ?? hsSrc.inPlaceNormalIconSupported,
+    );
+  }
+  if (typeof (autoSrc.cliLaunchCommand || hsSrc.cliLaunchCommand) === 'string') {
+    const cmd = String(autoSrc.cliLaunchCommand || hsSrc.cliLaunchCommand || '');
+    if (cmd) store.autostart.cliLaunchCommand = cmd;
+  }
+  if ('activePortFile' in autoSrc || 'activePortFile' in hsSrc) {
+    store.autostart.activePortFile = String(hsSrc.activePortFile || autoSrc.activePortFile || '');
+  }
+  if ('activePort' in autoSrc) {
+    store.autostart.activePort = autoSrc.activePort ? Number(autoSrc.activePort) : null;
+  }
+  if ('nativeActivePortDetected' in autoSrc || 'nativeActivePortDetected' in hsSrc || hsSrc.portSource === 'active-port-file') {
+    store.autostart.nativeActivePortDetected = Boolean(
+      autoSrc.nativeActivePortDetected || hsSrc.nativeActivePortDetected || hsSrc.portSource === 'active-port-file',
+    );
+  }
   if ('normalShortcutEnabled' in s || 'normalShortcutEnabled' in autoSrc || 'normalShortcutEnabled' in hsSrc) {
     store.autostart.normalShortcutEnabled = Boolean(
       s.normalShortcutEnabled ?? autoSrc.normalShortcutEnabled ?? hsSrc.normalShortcutEnabled,

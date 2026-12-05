@@ -3,7 +3,7 @@
 
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
@@ -82,11 +82,105 @@ export function resolveNodeExe() {
   return cachedNode;
 }
 
-/** Locate Antigravity executable on disk (read-only). */
-export function resolveAntigravityExe() {
-  if (process.env.AGY_EXE && existsSync(process.env.AGY_EXE)) return process.env.AGY_EXE;
-  if (process.platform === 'win32') {
-    const local = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+function normalizeSafePort(port) {
+  return Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535
+    ? Number(port)
+    : DEFAULT_DEBUG_PORT;
+}
+
+function isRegularFileSafe(p) {
+  try {
+    return Boolean(p) && existsSync(p) && statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isDirectorySafe(p) {
+  try {
+    return Boolean(p) && existsSync(p) && statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function findExecutableOnPath(exeNames, env = process.env, pathSep = delimiter) {
+  const rawPath = String(env.PATH || env.Path || '');
+  if (!rawPath) return null;
+  for (const dir of rawPath.split(pathSep)) {
+    const cleanDir = dir.trim().replace(/^"+|"+$/g, '');
+    if (!cleanDir) continue;
+    for (const name of exeNames) {
+      const cand = join(cleanDir, name);
+      if (isRegularFileSafe(cand)) return cand;
+    }
+  }
+  return null;
+}
+
+function extractCommandTokenFromExec(execValue = '') {
+  let s = String(execValue || '').trim();
+  if (!s) return '';
+  // Skip leading `env` wrapper and `KEY=VALUE` / `-u VAR` arguments
+  if (/^(?:\/usr\/bin\/)?env(?:\s+|$)/.test(s)) {
+    s = s.replace(/^(?:\/usr\/bin\/)?env\s+/, '');
+    while (s) {
+      if (/^-[uS]\s+\S+\s+/.test(s)) {
+        s = s.replace(/^-[uS]\s+\S+\s+/, '');
+      } else if (/^-[i0]\s+/.test(s)) {
+        s = s.replace(/^-[i0]\s+/, '');
+      } else if (/^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|\S+)\s+/.test(s)) {
+        s = s.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|\S+)\s+/, '');
+      } else {
+        break;
+      }
+    }
+  }
+  if (!s) return '';
+  if (s[0] === '"') {
+    let out = '';
+    for (let i = 1; i < s.length; i += 1) {
+      if (s[i] === '\\' && i + 1 < s.length) {
+        out += s[i + 1];
+        i += 1;
+      } else if (s[i] === '"') {
+        break;
+      } else {
+        out += s[i];
+      }
+    }
+    return out.trim();
+  }
+  if (s[0] === "'") {
+    const end = s.indexOf("'", 1);
+    return (end > 1 ? s.slice(1, end) : s.slice(1)).trim();
+  }
+  return s.split(/\s+/)[0].trim();
+}
+
+/** Locate macOS `Antigravity.app` bundle directory on disk (read-only). */
+export function resolveMacAntigravityAppBundle({ env = process.env, homeDir = homedir() } = {}) {
+  const agyExe = String(env.AGY_EXE || '').trim();
+  if (agyExe) {
+    const m = /^(.*?\.app)(?:\/|$)/i.exec(agyExe);
+    if (m && isDirectorySafe(m[1])) return m[1];
+  }
+  const candidates = [
+    '/Applications/Antigravity.app',
+    join(homeDir, 'Applications', 'Antigravity.app'),
+  ];
+  for (const c of candidates) {
+    if (isDirectorySafe(c)) return c;
+  }
+  return null;
+}
+
+/** Locate Antigravity executable on disk across Windows, macOS, and Linux (read-only). */
+export function resolveAntigravityExe({ platform = process.platform, env = process.env, homeDir = homedir() } = {}) {
+  const explicitExe = String(env.AGY_EXE || '').trim();
+  if (explicitExe && existsSync(explicitExe)) return explicitExe;
+  if (platform === 'win32') {
+    const local = env.LOCALAPPDATA || join(homeDir, 'AppData', 'Local');
     const candidates = [
       join(local, 'Programs', 'antigravity', 'Antigravity.exe'),
       join(local, 'Programs', 'Antigravity', 'Antigravity.exe'),
@@ -94,31 +188,140 @@ export function resolveAntigravityExe() {
       'C:\\Program Files\\Antigravity\\Antigravity.exe',
     ];
     for (const c of candidates) if (existsSync(c)) return c;
-  } else if (process.platform === 'darwin') {
-    const mac = '/Applications/Antigravity.app/Contents/MacOS/Antigravity';
-    if (existsSync(mac)) return mac;
-  } else {
-    for (const c of ['/opt/Antigravity/antigravity', '/usr/bin/antigravity']) {
-      if (existsSync(c)) return c;
+    return findExecutableOnPath(['Antigravity.exe', 'antigravity.exe'], env, ';');
+  }
+  if (platform === 'darwin') {
+    const candidates = [
+      '/Applications/Antigravity.app/Contents/MacOS/Antigravity',
+      join(homeDir, 'Applications', 'Antigravity.app', 'Contents', 'MacOS', 'Antigravity'),
+    ];
+    for (const c of candidates) if (existsSync(c)) return c;
+    return findExecutableOnPath(['antigravity'], env, ':');
+  }
+  const linuxCandidates = [
+    '/usr/bin/antigravity',
+    '/opt/Antigravity/antigravity',
+    '/opt/antigravity/antigravity',
+    '/usr/share/antigravity/antigravity',
+    '/usr/lib/antigravity/antigravity',
+    '/usr/local/bin/antigravity',
+    join(homeDir, '.local', 'bin', 'antigravity'),
+    join(homeDir, 'Applications', 'antigravity'),
+    '/snap/bin/antigravity',
+  ];
+  for (const c of linuxCandidates) {
+    if (isRegularFileSafe(c)) return c;
+  }
+  const onPath = findExecutableOnPath(['antigravity'], env, ':');
+  if (onPath) return onPath;
+
+  // Fallback: inspect standard XDG desktop entries for an Exec= binary path
+  const xdgDataHome = String(env.XDG_DATA_HOME || '').trim() || join(homeDir, '.local', 'share');
+  const desktopPaths = [
+    join(xdgDataHome, 'applications', 'antigravity.desktop'),
+    '/usr/local/share/applications/antigravity.desktop',
+    '/usr/share/applications/antigravity.desktop',
+  ];
+  for (const dp of desktopPaths) {
+    try {
+      if (!isRegularFileSafe(dp)) continue;
+      const parsed = parseDesktopEntryContent(readFileSync(dp, 'utf8'));
+      const cmd = extractCommandTokenFromExec(parsed.exec || parsed.tryExec || '');
+      if (cmd && cmd.startsWith('/') && isRegularFileSafe(cmd)) return cmd;
+    } catch {
+      /* ignore unreadable desktop file */
     }
   }
   return null;
 }
 
-/** Read Chromium's DevToolsActivePort file if present. */
-export function readDevToolsActivePort(profileDir) {
-  const roaming = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
-  const dir = profileDir || join(roaming, 'Antigravity');
-  const file = join(dir, 'DevToolsActivePort');
+/** Build ordered candidate `DevToolsActivePort` file paths for Windows, macOS, and Linux. */
+export function getDevToolsActivePortCandidates(profileDir = '', { platform = process.platform, env = process.env, homeDir = homedir() } = {}) {
+  if (profileDir) {
+    return [{ file: join(profileDir, 'DevToolsActivePort'), explicit: true }];
+  }
+  const out = [];
+  const seen = new Set();
+  const push = (file, explicit = false) => {
+    const clean = String(file || '').trim();
+    if (!clean) return;
+    const key = platform === 'win32' ? clean.toLowerCase() : clean;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ file: clean, explicit });
+  };
+
+  const envPortFile = String(env.AGY_BROWSER_ACTIVE_PORT_FILE || '').trim();
+  if (envPortFile) push(envPortFile, true);
+
+  for (const dirKey of ['AGY_PROFILE_DIR', 'ANTIGRAVITY_USER_DATA_DIR']) {
+    const envDir = String(env[dirKey] || '').trim();
+    if (envDir) push(join(envDir, 'DevToolsActivePort'), true);
+  }
+
+  if (platform === 'win32') {
+    const roaming = env.APPDATA || join(homeDir, 'AppData', 'Roaming');
+    push(join(roaming, 'Antigravity', 'DevToolsActivePort'), false);
+  } else if (platform === 'darwin') {
+    push(join(homeDir, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort'), false);
+  } else {
+    const xdgConfig = String(env.XDG_CONFIG_HOME || '').trim() || join(homeDir, '.config');
+    push(join(xdgConfig, 'Antigravity', 'DevToolsActivePort'), false);
+    push(join(homeDir, '.config', 'Antigravity', 'DevToolsActivePort'), false);
+    push(join(homeDir, '.var', 'app', 'com.google.antigravity', 'config', 'Antigravity', 'DevToolsActivePort'), false);
+    push(join(homeDir, 'snap', 'antigravity', 'current', '.config', 'Antigravity', 'DevToolsActivePort'), false);
+  }
+  return out;
+}
+
+function parseActivePortFile(file) {
   try {
     if (!existsSync(file)) return null;
+    const st = statSync(file);
+    if (!st.isFile()) return null;
     const lines = readFileSync(file, 'utf8').split(/\r?\n/);
     const port = Number(lines[0]);
     if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
-    return { port, browserPath: (lines[1] || '').trim(), file };
+    return {
+      port,
+      browserPath: (lines[1] || '').trim(),
+      file,
+      mtimeMs: Number(st.mtimeMs) || 0,
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * List all readable `DevToolsActivePort` entries ordered by priority (explicit overrides first,
+ * then default OS profile locations ordered by most recently modified).
+ */
+export function listDevToolsActivePorts(profileDir = '', opts = {}) {
+  const candidates = getDevToolsActivePortCandidates(profileDir, opts);
+  const explicitHits = [];
+  const defaultHits = [];
+  for (const cand of candidates) {
+    const parsed = parseActivePortFile(cand.file);
+    if (!parsed) continue;
+    if (cand.explicit) {
+      explicitHits.push(parsed);
+    } else {
+      defaultHits.push(parsed);
+    }
+  }
+  defaultHits.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return [...explicitHits, ...defaultHits].map(({ port, browserPath, file }) => ({ port, browserPath, file }));
+}
+
+/**
+ * Read Chromium's `DevToolsActivePort` file across Windows, macOS, and Linux.
+ * When `profileDir` is explicitly supplied, ONLY reads `<profileDir>/DevToolsActivePort` (strict isolation).
+ * Otherwise honors explicit env overrides first, then selects the most recently updated default candidate.
+ */
+export function readDevToolsActivePort(profileDir = '', opts = {}) {
+  const hits = listDevToolsActivePorts(profileDir, opts);
+  return hits[0] || null;
 }
 
 const hostConfigEnabledCache = new Map();
@@ -191,14 +394,475 @@ export function isPluginEnabledInHostConfig(configPath, pluginRoot = '') {
   return value;
 }
 
+const MAC_PRISM_APP_NAME = 'Antigravity (Prism Glass).app';
+const MAC_PRISM_BUNDLE_ID = 'com.agy.wallpaper-prism.launcher';
+const MAC_PRISM_LAUNCHER_MARKER = '# Generated by agy-wallpaper-prism';
+const LINUX_PRISM_DESKTOP_MARKER = '# Generated by agy-wallpaper-prism';
+
+function escapeXml(str = '') {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function escapePosixSingleQuote(str = '') {
+  return `'${String(str).replace(/'/g, "'\"'\"'")}'`;
+}
+
+function formatDesktopExecToken(token = '') {
+  const s = String(token || '');
+  if (!s) return '""';
+  if (/[\s"'\\$`<>|&;()*?#]/.test(s)) {
+    return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$').replace(/`/g, '\\`')}"`;
+  }
+  return s;
+}
+
+/**
+ * Split a FreeDesktop `Exec=` value into tokens preserving quotes so flags can be
+ * inserted safely before field codes (`%U`, `%F`, etc.) or `--`.
+ */
+function splitDesktopExecTokens(execValue = '') {
+  const s = String(execValue || '');
+  const tokens = [];
+  let cur = '';
+  let quote = '';
+  let inToken = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < s.length) {
+        i += 1;
+        cur += s[i];
+      } else if (ch === quote) {
+        quote = '';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(cur);
+        cur = '';
+        inToken = false;
+      }
+      continue;
+    }
+    cur += ch;
+    inToken = true;
+  }
+  if (inToken) tokens.push(cur);
+  return tokens;
+}
+
+/** Pure helper: insert or update `--remote-debugging-port=<port>` in a FreeDesktop `Exec=` value. */
+export function patchDesktopExecValue(execValue = '', port = DEFAULT_DEBUG_PORT) {
+  const safePort = normalizeSafePort(port);
+  const flag = `--remote-debugging-port=${safePort}`;
+  const tokens = splitDesktopExecTokens(execValue);
+  if (tokens.length === 0) return flag;
+
+  const cleaned = [];
+  let replaced = false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (/^--remote-debugging-port(?:=\d+)?$/i.test(tok)) {
+      if (!tok.includes('=') && i + 1 < tokens.length && /^\d+$/.test(tokens[i + 1])) {
+        i += 1;
+      }
+      if (!replaced) {
+        cleaned.push(flag);
+        replaced = true;
+      }
+      continue;
+    }
+    cleaned.push(tok);
+  }
+  if (replaced) return cleaned.join(' ');
+
+  // Insert before the first standalone FreeDesktop field code (%U, %F, etc.) or `--` delimiter
+  let insertIdx = cleaned.length;
+  for (let i = 1; i < cleaned.length; i += 1) {
+    if (/^%[fFuUdDnNickvm]$/.test(cleaned[i]) || cleaned[i] === '--') {
+      insertIdx = i;
+      break;
+    }
+  }
+  cleaned.splice(insertIdx, 0, flag);
+  return cleaned.join(' ');
+}
+
+/** Pure helper: strip `--remote-debugging-port` from a FreeDesktop `Exec=` value. */
+export function stripDesktopExecValue(execValue = '') {
+  const tokens = splitDesktopExecTokens(execValue);
+  const cleaned = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (/^--remote-debugging-port(?:=\d+)?$/i.test(tok)) {
+      if (!tok.includes('=') && i + 1 < tokens.length && /^\d+$/.test(tokens[i + 1])) {
+        i += 1;
+      }
+      continue;
+    }
+    cleaned.push(tok);
+  }
+  return cleaned.join(' ');
+}
+
+/** Pure helper: parse a `.desktop` file's `[Desktop Entry]` metadata. */
+export function parseDesktopEntryContent(content = '') {
+  const lines = String(content || '').replace(/\r\n?/g, '\n').split('\n');
+  let section = '';
+  const entry = {};
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const secMatch = /^\[(.+)\]$/.exec(trimmed);
+    if (secMatch) {
+      section = secMatch[1].trim();
+      continue;
+    }
+    if (section !== 'Desktop Entry') continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    const val = trimmed.slice(eqIdx + 1).trim();
+    if (!(key in entry)) entry[key] = val;
+  }
+  const exec = String(entry.Exec || '');
+  const portMatch = /(?:^|\s)--remote-debugging-port(?:=(\d+)|\s+(\d+))/i.exec(exec);
+  return {
+    type: String(entry.Type || ''),
+    name: String(entry.Name || ''),
+    exec,
+    tryExec: String(entry.TryExec || ''),
+    icon: String(entry.Icon || ''),
+    startupWMClass: String(entry.StartupWMClass || ''),
+    noDisplay: /^true$/i.test(String(entry.NoDisplay || '')),
+    hidden: /^true$/i.test(String(entry.Hidden || '')),
+    hasDebugPort: Boolean(portMatch),
+    debugPort: portMatch ? Number(portMatch[1] || portMatch[2]) : null,
+    isPrismManaged: String(content || '').includes(LINUX_PRISM_DESKTOP_MARKER),
+  };
+}
+
+/** Pure helper: patch all `Exec=` lines in `[Desktop Entry]` and `[Desktop Action ...]` sections. */
+export function patchDesktopEntryContent(content = '', port = DEFAULT_DEBUG_PORT) {
+  const lines = String(content || '').replace(/\r\n?/g, '\n').split('\n');
+  let section = '';
+  const out = lines.map((line) => {
+    const trimmed = line.trim();
+    const secMatch = /^\[(.+)\]$/.exec(trimmed);
+    if (secMatch) {
+      section = secMatch[1].trim();
+      return line;
+    }
+    if (section === 'Desktop Entry' || section.startsWith('Desktop Action ')) {
+      const m = /^(\s*Exec\s*=\s*)(.*)$/.exec(line);
+      if (m && m[2].trim()) {
+        return `${m[1]}${patchDesktopExecValue(m[2].trim(), port)}`;
+      }
+    }
+    return line;
+  });
+  return out.join('\n');
+}
+
+/** Pure helper: strip `--remote-debugging-port` from all `[Desktop Entry]` / `[Desktop Action ...]` `Exec=` lines. */
+export function stripDesktopEntryContent(content = '') {
+  const lines = String(content || '').replace(/\r\n?/g, '\n').split('\n');
+  let section = '';
+  const out = lines.map((line) => {
+    const trimmed = line.trim();
+    const secMatch = /^\[(.+)\]$/.exec(trimmed);
+    if (secMatch) {
+      section = secMatch[1].trim();
+      return line;
+    }
+    if (section === 'Desktop Entry' || section.startsWith('Desktop Action ')) {
+      const m = /^(\s*Exec\s*=\s*)(.*)$/.exec(line);
+      if (m && m[2].trim()) {
+        return `${m[1]}${stripDesktopExecValue(m[2].trim())}`;
+      }
+    }
+    return line;
+  });
+  return out.join('\n');
+}
+
+function isAntigravityDesktopEntry(fileName, parsed) {
+  if (!parsed || !parsed.exec) return false;
+  if (parsed.hidden || parsed.noDisplay) return false;
+  if (parsed.type && parsed.type.toLowerCase() !== 'application') return false;
+  if (/(?:url-handler|uri-handler)/i.test(fileName)) return false;
+  const hay = `${fileName} ${parsed.name} ${parsed.startupWMClass} ${parsed.exec} ${parsed.tryExec}`;
+  return /antigravity|反重力/i.test(hay);
+}
+
+function isSeparatePrismDesktopEntry(fileName) {
+  return /antigravity[-_\s]*\(?prism[-_\s]*glass\)?\.desktop$/i.test(String(fileName || ''));
+}
+
+export function buildLinuxDesktopEntryContent({
+  exe = '/usr/bin/antigravity',
+  port = DEFAULT_DEBUG_PORT,
+  name = 'Antigravity',
+  icon = 'antigravity',
+  comment = 'Launch Google Antigravity with CDP enabled for Wallpaper Prism whole-window glass',
+  includeEnvUnset = false,
+} = {}) {
+  const safePort = normalizeSafePort(port);
+  const exeTok = formatDesktopExecToken(exe || 'antigravity');
+  const execPrefix = includeEnvUnset ? `env -u ELECTRON_RUN_AS_NODE ${exeTok}` : exeTok;
+  return [
+    LINUX_PRISM_DESKTOP_MARKER,
+    '[Desktop Entry]',
+    'Type=Application',
+    `Name=${String(name || 'Antigravity').replace(/[\r\n]+/g, ' ').trim()}`,
+    `Comment=${String(comment || '').replace(/[\r\n]+/g, ' ').trim()}`,
+    `Exec=${execPrefix} --remote-debugging-port=${safePort} %U`,
+    `Icon=${String(icon || 'antigravity').replace(/[\r\n]+/g, ' ').trim()}`,
+    'Terminal=false',
+    'StartupNotify=false',
+    'StartupWMClass=Antigravity',
+    'Categories=Development;Utility;',
+    '',
+  ].join('\n');
+}
+
+function findMacAppIconPath(appBundlePath) {
+  if (!appBundlePath || !isDirectorySafe(appBundlePath)) return null;
+  const resourcesDir = join(appBundlePath, 'Contents', 'Resources');
+  if (!isDirectorySafe(resourcesDir)) return null;
+  try {
+    const plistPath = join(appBundlePath, 'Contents', 'Info.plist');
+    if (isRegularFileSafe(plistPath)) {
+      const plist = readFileSync(plistPath, 'utf8');
+      const m = /<key>CFBundleIconFile<\/key>\s*<string>([^<]+)<\/string>/i.exec(plist);
+      if (m && m[1]) {
+        const raw = m[1].trim();
+        const file = raw.endsWith('.icns') ? raw : `${raw}.icns`;
+        const cand = join(resourcesDir, basename(file));
+        if (isRegularFileSafe(cand)) return cand;
+      }
+    }
+    for (const ent of readdirSync(resourcesDir)) {
+      if (/\.icns$/i.test(ent)) {
+        const cand = join(resourcesDir, ent);
+        if (isRegularFileSafe(cand)) return cand;
+      }
+    }
+  } catch {
+    /* non-fatal */
+  }
+  return null;
+}
+
+/** Pure helper: generate `Contents/MacOS/launch` script for non-destructive macOS `.app` launcher. */
+export function buildMacLauncherScript({ appBundle = '', port = DEFAULT_DEBUG_PORT } = {}) {
+  const safePort = normalizeSafePort(port);
+  const preferredBundle = String(appBundle || '/Applications/Antigravity.app').trim() || '/Applications/Antigravity.app';
+  const lines = [
+    '#!/bin/sh',
+    `${MAC_PRISM_LAUNCHER_MARKER} (non-destructive macOS CDP launcher; never modifies Antigravity.app signature)`,
+    `# PRISM_CDP_PORT=${safePort}`,
+    'unset ELECTRON_RUN_AS_NODE',
+    'unset ELECTRON_NO_ATTACH_CONSOLE',
+    'unset NODE_OPTIONS',
+    `APP_BUNDLE=${escapePosixSingleQuote(preferredBundle)}`,
+    'if [ -d "$APP_BUNDLE" ]; then',
+    `  exec /usr/bin/open -a "$APP_BUNDLE" --args --remote-debugging-port=${safePort} "$@"`,
+    'fi',
+    'if [ -d "/Applications/Antigravity.app" ]; then',
+    `  exec /usr/bin/open -a "/Applications/Antigravity.app" --args --remote-debugging-port=${safePort} "$@"`,
+    'fi',
+    'if [ -d "$HOME/Applications/Antigravity.app" ]; then',
+    `  exec /usr/bin/open -a "$HOME/Applications/Antigravity.app" --args --remote-debugging-port=${safePort} "$@"`,
+    'fi',
+    `exec /usr/bin/open -a "Antigravity" --args --remote-debugging-port=${safePort} "$@"`,
+    '',
+  ];
+  return lines.join('\n');
+}
+
+/** Pure helper: generate `Contents/Info.plist` for macOS `.app` launcher (`LSUIElement=true` prevents double Dock icon). */
+export function buildMacLauncherInfoPlist({ hasIcon = false, version = PLUGIN_VERSION } = {}) {
+  const iconXml = hasIcon
+    ? '  <key>CFBundleIconFile</key>\n  <string>app.icns</string>\n'
+    : '';
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    '<dict>',
+    '  <key>CFBundleName</key>',
+    '  <string>Antigravity (Prism Glass)</string>',
+    '  <key>CFBundleDisplayName</key>',
+    '  <string>Antigravity (Prism Glass)</string>',
+    '  <key>CFBundleIdentifier</key>',
+    `  <string>${escapeXml(MAC_PRISM_BUNDLE_ID)}</string>`,
+    '  <key>CFBundleExecutable</key>',
+    '  <string>launch</string>',
+    '  <key>CFBundlePackageType</key>',
+    '  <string>APPL</string>',
+    '  <key>CFBundleShortVersionString</key>',
+    `  <string>${escapeXml(version)}</string>`,
+    '  <key>CFBundleVersion</key>',
+    `  <string>${escapeXml(version)}</string>`,
+    `${iconXml}  <key>LSMinimumSystemVersion</key>`,
+    '  <string>11.0</string>',
+    '  <key>LSUIElement</key>',
+    '  <true/>',
+    '</dict>',
+    '</plist>',
+    '',
+  ].join('\n');
+}
+
+/** Pure-Node zero-dependency macOS `.app` launcher bundle writer (copies icon if available). */
+export function writeMacLauncherApp({
+  appPath,
+  port = DEFAULT_DEBUG_PORT,
+  sourceAppBundle = '',
+} = {}) {
+  const safePort = normalizeSafePort(port);
+  const absApp = resolve(String(appPath || ''));
+  const contentsDir = join(absApp, 'Contents');
+  const macOsDir = join(contentsDir, 'MacOS');
+  const resourcesDir = join(contentsDir, 'Resources');
+  mkdirSync(macOsDir, { recursive: true });
+
+  const iconSrc = findMacAppIconPath(sourceAppBundle);
+  let hasIcon = false;
+  if (iconSrc) {
+    try {
+      mkdirSync(resourcesDir, { recursive: true });
+      const dstIcon = join(resourcesDir, 'app.icns');
+      if (resolve(iconSrc) !== resolve(dstIcon)) {
+        copyFileSync(iconSrc, dstIcon);
+      }
+      hasIcon = true;
+    } catch {
+      hasIcon = false;
+    }
+  } else if (isRegularFileSafe(join(resourcesDir, 'app.icns'))) {
+    hasIcon = true;
+  }
+
+  const plistPath = join(contentsDir, 'Info.plist');
+  const launchPath = join(macOsDir, 'launch');
+  writeFileSync(plistPath, buildMacLauncherInfoPlist({ hasIcon }), 'utf8');
+  writeFileSync(launchPath, buildMacLauncherScript({ appBundle: sourceAppBundle, port: safePort }), {
+    encoding: 'utf8',
+    mode: 0o755,
+  });
+  try {
+    chmodSync(launchPath, 0o755);
+  } catch {
+    /* ignore on filesystems without POSIX mode bits */
+  }
+  return { appPath: absApp, launchPath, plistPath, hasIcon, port: safePort };
+}
+
+/** Pure-Node inspector for a Prism-managed macOS `.app` launcher bundle. */
+export function inspectMacLauncherApp(appPath) {
+  if (!appPath || !isDirectorySafe(appPath)) return null;
+  const launchPath = join(appPath, 'Contents', 'MacOS', 'launch');
+  const plistPath = join(appPath, 'Contents', 'Info.plist');
+  let script = '';
+  let plist = '';
+  try {
+    if (isRegularFileSafe(launchPath)) script = readFileSync(launchPath, 'utf8');
+    if (isRegularFileSafe(plistPath)) plist = readFileSync(plistPath, 'utf8');
+  } catch {
+    return null;
+  }
+  const isPrismManaged =
+    script.includes(MAC_PRISM_LAUNCHER_MARKER) || plist.includes(MAC_PRISM_BUNDLE_ID);
+  if (!isPrismManaged) return null;
+  const portMatch = /--remote-debugging-port(?:=(\d+)|\s+(\d+))/i.exec(script);
+  const debugPort = portMatch ? Number(portMatch[1] || portMatch[2]) : null;
+  return {
+    path: appPath,
+    launchPath,
+    isPrismManaged: true,
+    hasDebugPort: Boolean(portMatch),
+    debugPort,
+    arguments: debugPort ? `--remote-debugging-port=${debugPort}` : '',
+  };
+}
+
+/** Return honest cross-platform CDP launcher metadata for Studio UI & CLI guidance. */
+export function getAutostartPlatformMeta({
+  platform = process.platform,
+  port = DEFAULT_DEBUG_PORT,
+  env = process.env,
+  homeDir = homedir(),
+} = {}) {
+  const safePort = normalizeSafePort(port);
+  const exe = resolveAntigravityExe({ platform, env, homeDir });
+  if (platform === 'win32') {
+    return {
+      platform: 'win32',
+      supported: true,
+      launcherKind: 'lnk',
+      inPlaceNormalIconSupported: true,
+      cliLaunchCommand: `"${exe || 'Antigravity.exe'}" --remote-debugging-port=${safePort}`,
+    };
+  }
+  if (platform === 'darwin') {
+    const appBundle = resolveMacAntigravityAppBundle({ env, homeDir });
+    const appTarget = appBundle || 'Antigravity';
+    return {
+      platform: 'darwin',
+      supported: true,
+      launcherKind: 'macos-app',
+      inPlaceNormalIconSupported: false,
+      cliLaunchCommand: `open -a "${appTarget}" --args --remote-debugging-port=${safePort}`,
+    };
+  }
+  if (platform === 'linux') {
+    const exeTok = exe ? formatDesktopExecToken(exe) : 'antigravity';
+    return {
+      platform: 'linux',
+      supported: true,
+      launcherKind: 'desktop-entry',
+      inPlaceNormalIconSupported: true,
+      cliLaunchCommand: `${exeTok} --remote-debugging-port=${safePort}`,
+    };
+  }
+  return {
+    platform,
+    supported: false,
+    launcherKind: 'unsupported',
+    inPlaceNormalIconSupported: false,
+    cliLaunchCommand: `antigravity --remote-debugging-port=${safePort}`,
+  };
+}
+
 /** Create a user-facing shortcut launching Antigravity with --remote-debugging-port (zero host restart). */
-export async function createDebugShortcut({ port = DEFAULT_DEBUG_PORT, destDir = '' } = {}) {
-  const safePort = Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535 ? Number(port) : DEFAULT_DEBUG_PORT;
-  const exe = resolveAntigravityExe() || 'Antigravity.exe';
-  const targetFolder = destDir ? resolve(destDir) : join(homedir(), 'Desktop');
+export async function createDebugShortcut({
+  port = DEFAULT_DEBUG_PORT,
+  destDir = '',
+  platform = process.platform,
+  env = process.env,
+  homeDir = homedir(),
+} = {}) {
+  const safePort = normalizeSafePort(port);
+  const exe = resolveAntigravityExe({ platform, env, homeDir }) || (platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
+  const targetFolder = destDir ? resolve(destDir) : join(homeDir, 'Desktop');
   mkdirSync(targetFolder, { recursive: true });
 
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     const lnkPath = join(targetFolder, 'Antigravity (Prism Glass).lnk');
     const workDir = existsSync(exe) ? dirname(exe) : targetFolder;
     const ps = [
@@ -212,8 +876,8 @@ export async function createDebugShortcut({ port = DEFAULT_DEBUG_PORT, destDir =
     ].join(' ');
 
     const ok = await new Promise((resolvePromise) => {
-      const powershell = process.env.SystemRoot
-        ? `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+      const powershell = env.SystemRoot
+        ? `${env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
         : 'powershell.exe';
       execFile(
         powershell,
@@ -222,7 +886,7 @@ export async function createDebugShortcut({ port = DEFAULT_DEBUG_PORT, destDir =
         (err) => resolvePromise(!err && existsSync(lnkPath)),
       );
     });
-    if (ok) return { ok: true, shortcutPath: lnkPath, port: safePort, exe };
+    if (ok) return { ok: true, shortcutPath: lnkPath, port: safePort, exe, launcherKind: 'lnk' };
 
     // Fallback launcher script when WScript.Shell COM is restricted (e.g. sandboxed CI)
     const cmdPath = join(targetFolder, 'Antigravity (Prism Glass).cmd');
@@ -231,7 +895,49 @@ export async function createDebugShortcut({ port = DEFAULT_DEBUG_PORT, destDir =
       `@echo off\r\nset ELECTRON_RUN_AS_NODE=\r\nstart "" "${exe}" --remote-debugging-port=${safePort}\r\n`,
       'utf8',
     );
-    return { ok: true, shortcutPath: cmdPath, port: safePort, exe };
+    return { ok: true, shortcutPath: cmdPath, port: safePort, exe, launcherKind: 'cmd' };
+  }
+
+  if (platform === 'darwin') {
+    const appPath = join(targetFolder, MAC_PRISM_APP_NAME);
+    const sourceAppBundle = resolveMacAntigravityAppBundle({ env, homeDir }) || '/Applications/Antigravity.app';
+    writeMacLauncherApp({ appPath, port: safePort, sourceAppBundle });
+    return { ok: true, shortcutPath: appPath, port: safePort, exe: sourceAppBundle, launcherKind: 'macos-app' };
+  }
+
+  if (platform === 'linux') {
+    let icon = 'antigravity';
+    const sysDesktops = [
+      join(String(env.XDG_DATA_HOME || '').trim() || join(homeDir, '.local', 'share'), 'applications', 'antigravity.desktop'),
+      '/usr/local/share/applications/antigravity.desktop',
+      '/usr/share/applications/antigravity.desktop',
+    ];
+    for (const dp of sysDesktops) {
+      try {
+        if (!isRegularFileSafe(dp)) continue;
+        const parsed = parseDesktopEntryContent(readFileSync(dp, 'utf8'));
+        if (parsed.icon) {
+          icon = parsed.icon;
+          break;
+        }
+      } catch { /* ignore */ }
+    }
+    const desktopPath = join(targetFolder, 'Antigravity (Prism Glass).desktop');
+    writeFileSync(
+      desktopPath,
+      buildLinuxDesktopEntryContent({
+        exe,
+        port: safePort,
+        name: 'Antigravity (Prism Glass)',
+        icon,
+        includeEnvUnset: true,
+      }),
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    try {
+      chmodSync(desktopPath, 0o755);
+    } catch { /* ignore */ }
+    return { ok: true, shortcutPath: desktopPath, port: safePort, exe, launcherKind: 'desktop-entry' };
   }
 
   const shPath = join(targetFolder, 'antigravity-prism-glass.sh');
@@ -240,7 +946,7 @@ export async function createDebugShortcut({ port = DEFAULT_DEBUG_PORT, destDir =
     `#!/usr/bin/env sh\nunset ELECTRON_RUN_AS_NODE\nexec "${exe}" --remote-debugging-port=${safePort} "$@"\n`,
     { mode: 0o755 },
   );
-  return { ok: true, shortcutPath: shPath, port: safePort, exe };
+  return { ok: true, shortcutPath: shPath, port: safePort, exe, launcherKind: 'shell' };
 }
 
 // ------------------------------------------------ Normal Shortcut In-Place Auto-Load
@@ -265,22 +971,109 @@ export function stripDebugArg(argsStr = '') {
     .trim();
 }
 
-function defaultShortcutSearchRoots() {
-  if (process.platform !== 'win32') return [];
-  const home = homedir();
-  const roaming = process.env.APPDATA || join(home, 'AppData', 'Roaming');
-  const pub = process.env.PUBLIC || 'C:\\Users\\Public';
-  return [
-    { dir: join(home, 'Desktop'), location: 'desktop', maxDepth: 1, writable: true },
-    { dir: join(roaming, 'Microsoft', 'Windows', 'Start Menu', 'Programs'), location: 'start-menu', maxDepth: 3, writable: true },
-    {
-      dir: join(roaming, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar'),
-      location: 'taskbar',
-      maxDepth: 1,
-      writable: true,
-    },
-    { dir: join(pub, 'Desktop'), location: 'public-desktop', maxDepth: 1, writable: false },
-  ];
+function shortcutBackupKey(filePath, platform = process.platform) {
+  return platform === 'win32' ? String(filePath || '').toLowerCase() : String(filePath || '');
+}
+
+function getBackupEntry(backup, filePath, platform = process.platform) {
+  const k = shortcutBackupKey(filePath, platform);
+  if (backup.entries[k]) return { key: k, entry: backup.entries[k] };
+  const lower = String(filePath || '').toLowerCase();
+  if (backup.entries[lower]) return { key: lower, entry: backup.entries[lower] };
+  return { key: k, entry: null };
+}
+
+function defaultShortcutSearchRoots({ platform = process.platform, env = process.env, homeDir = homedir() } = {}) {
+  if (platform === 'win32') {
+    const roaming = env.APPDATA || join(homeDir, 'AppData', 'Roaming');
+    const pub = env.PUBLIC || 'C:\\Users\\Public';
+    return [
+      { dir: join(homeDir, 'Desktop'), location: 'desktop', maxDepth: 1, writable: true },
+      { dir: join(roaming, 'Microsoft', 'Windows', 'Start Menu', 'Programs'), location: 'start-menu', maxDepth: 3, writable: true },
+      {
+        dir: join(roaming, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar'),
+        location: 'taskbar',
+        maxDepth: 1,
+        writable: true,
+      },
+      { dir: join(pub, 'Desktop'), location: 'public-desktop', maxDepth: 1, writable: false },
+    ];
+  }
+  if (platform === 'linux') {
+    const xdgDataHome = String(env.XDG_DATA_HOME || '').trim() || join(homeDir, '.local', 'share');
+    return [
+      { dir: join(xdgDataHome, 'applications'), location: 'xdg-user-apps', maxDepth: 1, writable: true },
+      { dir: join(homeDir, 'Desktop'), location: 'desktop', maxDepth: 1, writable: true },
+      { dir: '/usr/local/share/applications', location: 'xdg-system-apps', maxDepth: 1, writable: false },
+      { dir: '/usr/share/applications', location: 'xdg-system-apps', maxDepth: 1, writable: false },
+      { dir: join(homeDir, '.local', 'share', 'flatpak', 'exports', 'share', 'applications'), location: 'flatpak-apps', maxDepth: 1, writable: false },
+      { dir: '/var/lib/flatpak/exports/share/applications', location: 'flatpak-apps', maxDepth: 1, writable: false },
+      { dir: '/var/lib/snapd/desktop/applications', location: 'snap-apps', maxDepth: 1, writable: false },
+    ];
+  }
+  if (platform === 'darwin') {
+    return [
+      { dir: join(homeDir, 'Applications'), location: 'user-applications', maxDepth: 1, writable: true },
+      { dir: join(homeDir, 'Desktop'), location: 'desktop', maxDepth: 1, writable: true },
+    ];
+  }
+  return [];
+}
+
+function collectDesktopCandidates(roots) {
+  const seen = new Set();
+  const out = [];
+
+  const walk = (dir, location, writable, depth, maxDepth) => {
+    let entries;
+    try {
+      if (!existsSync(dir)) return;
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (depth < maxDepth) walk(full, location, writable, depth + 1, maxDepth);
+      } else if ((ent.isFile() || ent.isSymbolicLink()) && /\.desktop$/i.test(ent.name)) {
+        if ((location === 'xdg-system-apps' || location === 'flatpak-apps' || location === 'snap-apps') && !/antigravity|反重力/i.test(ent.name)) {
+          continue;
+        }
+        if (seen.has(full)) continue;
+        seen.add(full);
+        out.push({ path: full, name: ent.name, location, writable });
+      }
+    }
+  };
+
+  for (const r of roots) {
+    walk(r.dir, r.location, r.writable !== false, 1, r.maxDepth || 1);
+  }
+  return out;
+}
+
+function collectMacAppCandidates(roots) {
+  const seen = new Set();
+  const out = [];
+  for (const r of roots) {
+    let entries;
+    try {
+      if (!existsSync(r.dir)) continue;
+      entries = readdirSync(r.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || !/\.app$/i.test(ent.name)) continue;
+      if (!/antigravity|反重力/i.test(ent.name)) continue;
+      const full = join(r.dir, ent.name);
+      if (seen.has(full)) continue;
+      seen.add(full);
+      out.push({ path: full, name: ent.name, location: r.location, writable: r.writable !== false });
+    }
+  }
+  return out;
 }
 
 function collectLnkCandidates(roots) {
@@ -507,22 +1300,62 @@ function writeShortcutBackup(backupPath, backupObj) {
 }
 
 /**
- * Inspect all standard Antigravity shortcuts (Desktop, Start Menu, TaskBar Pinned, or custom `searchDirs`).
- * Zero child-process spawns: validates `autostart-cache.json` via `fs.statSync(lnk)` (`<0.2ms`)
- * and parses `.lnk` binaries directly in pure Node.js (`parseWindowsLnkBuffer`).
+ * Inspect standard Antigravity shortcuts/launchers across Windows (`.lnk`), Linux (XDG `.desktop`),
+ * and macOS (Prism `.app` launcher bundle), with zero child-process spawns (`<0.2ms` cached stat check).
  */
-export async function inspectNormalShortcuts({ searchDirs = null, dataDir = '', port = DEFAULT_DEBUG_PORT } = {}) {
+export async function inspectNormalShortcuts({
+  searchDirs = null,
+  readOnlySearchDirs = null,
+  dataDir = '',
+  port = DEFAULT_DEBUG_PORT,
+  platform = process.platform,
+  env = process.env,
+  homeDir = homedir(),
+  profileDir = '',
+} = {}) {
   const resolvedDataDir = resolveDefaultPrismDataDir(dataDir);
   const backupPath = join(resolvedDataDir, 'shortcut-backup.json');
   const cachePath = join(resolvedDataDir, 'autostart-cache.json');
-  const safePort = Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535 ? Number(port) : DEFAULT_DEBUG_PORT;
+  const safePort = normalizeSafePort(port);
+  const platformMeta = getAutostartPlatformMeta({ platform, port: safePort, env, homeDir });
 
-  const isCustomSearch = Array.isArray(searchDirs);
+  const isCustomSearch = Array.isArray(searchDirs) || Array.isArray(readOnlySearchDirs);
+  const isCustomEnv = platform !== process.platform || env !== process.env || homeDir !== homedir();
   const roots = isCustomSearch
-    ? searchDirs.map((d) => ({ dir: resolve(d), location: 'custom', maxDepth: 2, writable: true }))
-    : defaultShortcutSearchRoots();
+    ? [
+        ...(Array.isArray(searchDirs)
+          ? searchDirs.map((d) => ({
+              dir: resolve(d),
+              location: platform === 'linux' ? 'xdg-user-apps' : 'custom',
+              maxDepth: platform === 'darwin' ? 1 : 2,
+              writable: true,
+            }))
+          : []),
+        ...(Array.isArray(readOnlySearchDirs)
+          ? readOnlySearchDirs.map((d) => ({
+              dir: resolve(d),
+              location: platform === 'linux' ? 'xdg-system-apps' : 'custom-readonly',
+              maxDepth: 1,
+              writable: false,
+            }))
+          : []),
+      ]
+    : defaultShortcutSearchRoots({ platform, env, homeDir });
 
-  const candidates = collectLnkCandidates(roots);
+  const candidates =
+    platform === 'win32'
+      ? collectLnkCandidates(roots)
+      : platform === 'linux'
+        ? collectDesktopCandidates(roots)
+        : platform === 'darwin'
+          ? collectMacAppCandidates(roots)
+          : [];
+
+  const activePortInfo = readDevToolsActivePort(profileDir, { platform, env, homeDir });
+  const activePortFile = activePortInfo?.file || '';
+  const activePort = activePortInfo?.port || null;
+  const nativeActivePortDetected = Boolean(activePort && (activePort !== 9222 || activePort === safePort));
+
   let backupMtime = 0;
   try {
     if (existsSync(backupPath)) backupMtime = statSync(backupPath).mtimeMs;
@@ -530,18 +1363,24 @@ export async function inspectNormalShortcuts({ searchDirs = null, dataDir = '', 
     backupMtime = 0;
   }
 
-  const sigParts = [`port:${safePort}`, `bk:${Math.round(backupMtime)}`];
+  const sigParts = [
+    `plat:${platform}`,
+    `port:${safePort}`,
+    `bk:${Math.round(backupMtime)}`,
+    `apf:${activePortFile}:${activePort || 0}`,
+  ];
   for (const c of candidates) {
+    const statTarget = platform === 'darwin' ? join(c.path, 'Contents', 'MacOS', 'launch') : c.path;
     try {
-      const st = statSync(c.path);
-      sigParts.push(`${c.path.toLowerCase()}:${Math.round(st.mtimeMs)}:${st.size}`);
+      const st = statSync(statTarget);
+      sigParts.push(`${shortcutBackupKey(c.path, platform)}:${Math.round(st.mtimeMs)}:${st.size}`);
     } catch {
-      sigParts.push(`${c.path.toLowerCase()}:missing`);
+      sigParts.push(`${shortcutBackupKey(c.path, platform)}:missing`);
     }
   }
   const signature = sigParts.join('|');
 
-  if (!isCustomSearch) {
+  if (!isCustomSearch && !isCustomEnv) {
     try {
       if (existsSync(cachePath)) {
         const cached = JSON.parse(readFileSync(cachePath, 'utf8'));
@@ -555,48 +1394,124 @@ export async function inspectNormalShortcuts({ searchDirs = null, dataDir = '', 
   }
 
   const backup = readShortcutBackup(backupPath);
-  const metaList = readWindowsLnkMetadataSync(candidates);
-  const metaByPath = new Map(metaList.map((m) => [String(m.path).toLowerCase(), m]));
-
   const shortcuts = [];
-  for (const c of candidates) {
-    const meta = metaByPath.get(c.path.toLowerCase());
-    if (!meta) continue;
-    const target = String(meta.targetPath || '');
-    const isAgyTarget = /antigravity\.exe$/i.test(target) || (/antigravity|反重力/i.test(c.name) && Boolean(target));
-    if (!isAgyTarget) continue;
-    const isSeparatePrismLnk = /antigravity\s*\(prism\s*glass\)\.lnk$/i.test(c.name);
-    const args = String(meta.arguments || '');
-    const portMatch = /--remote-debugging-port(?:=(\d+)|\s+(\d+))/i.exec(args);
-    const debugPort = portMatch ? Number(portMatch[1] || portMatch[2]) : null;
-    const hasDebugPort = Boolean(portMatch);
-    const key = c.path.toLowerCase();
 
-    shortcuts.push({
-      path: c.path,
-      name: c.name,
-      location: c.location,
-      writable: c.writable,
-      isNormalShortcut: !isSeparatePrismLnk,
-      targetPath: target,
-      arguments: args,
-      hasDebugPort,
-      debugPort,
-      backedUp: Boolean(backup.entries[key]),
-    });
+  if (platform === 'win32') {
+    const metaList = readWindowsLnkMetadataSync(candidates);
+    const metaByPath = new Map(metaList.map((m) => [String(m.path).toLowerCase(), m]));
+
+    for (const c of candidates) {
+      const meta = metaByPath.get(c.path.toLowerCase());
+      if (!meta) continue;
+      const target = String(meta.targetPath || '');
+      const isAgyTarget = /antigravity\.exe$/i.test(target) || (/antigravity|反重力/i.test(c.name) && Boolean(target));
+      if (!isAgyTarget) continue;
+      const isSeparatePrismLnk = /antigravity\s*\(prism\s*glass\)\.lnk$/i.test(c.name);
+      const args = String(meta.arguments || '');
+      const portMatch = /--remote-debugging-port(?:=(\d+)|\s+(\d+))/i.exec(args);
+      const debugPort = portMatch ? Number(portMatch[1] || portMatch[2]) : null;
+      const hasDebugPort = Boolean(portMatch);
+      const { entry: bEntry } = getBackupEntry(backup, c.path, platform);
+
+      shortcuts.push({
+        path: c.path,
+        name: c.name,
+        location: c.location,
+        writable: c.writable,
+        isNormalShortcut: !isSeparatePrismLnk,
+        targetPath: target,
+        arguments: args,
+        hasDebugPort,
+        debugPort,
+        backedUp: Boolean(bEntry),
+      });
+    }
+  } else if (platform === 'linux') {
+    const parsedEntries = [];
+    const userAppBasenames = new Set();
+
+    for (const c of candidates) {
+      let raw = '';
+      try {
+        raw = readFileSync(c.path, 'utf8');
+      } catch {
+        continue;
+      }
+      const parsed = parseDesktopEntryContent(raw);
+      if (!isAntigravityDesktopEntry(c.name, parsed)) continue;
+      if (c.location === 'xdg-user-apps') {
+        userAppBasenames.add(c.name);
+      }
+      parsedEntries.push({ c, parsed });
+    }
+
+    for (const { c, parsed } of parsedEntries) {
+      // Per FreeDesktop XDG spec, a user override in ~/.local/share/applications/<name>
+      // shadows the system entry with the same basename.
+      const isSystemLoc = c.location === 'xdg-system-apps' || c.location === 'flatpak-apps' || c.location === 'snap-apps';
+      if (isSystemLoc && userAppBasenames.has(c.name)) continue;
+
+      const isSeparatePrism = isSeparatePrismDesktopEntry(c.name);
+      const target = extractCommandTokenFromExec(parsed.exec) || parsed.tryExec || '';
+      const { entry: bEntry } = getBackupEntry(backup, c.path, platform);
+      shortcuts.push({
+        path: c.path,
+        name: c.name,
+        location: c.location,
+        writable: c.writable,
+        isNormalShortcut: !isSeparatePrism,
+        targetPath: target,
+        arguments: parsed.exec,
+        hasDebugPort: parsed.hasDebugPort,
+        debugPort: parsed.debugPort,
+        backedUp: Boolean(bEntry),
+        ...(bEntry?.overriddenFrom ? { overriddenFrom: bEntry.overriddenFrom } : {}),
+      });
+    }
+  } else if (platform === 'darwin') {
+    const detectedApp = resolveMacAntigravityAppBundle({ env, homeDir }) || '/Applications/Antigravity.app';
+    for (const c of candidates) {
+      const inspected = inspectMacLauncherApp(c.path);
+      if (!inspected) continue;
+      const { entry: bEntry } = getBackupEntry(backup, c.path, platform);
+      shortcuts.push({
+        path: c.path,
+        name: c.name,
+        location: c.location,
+        writable: c.writable,
+        isNormalShortcut: true,
+        targetPath: detectedApp,
+        arguments: inspected.arguments,
+        hasDebugPort: inspected.hasDebugPort,
+        debugPort: inspected.debugPort,
+        backedUp: Boolean(bEntry),
+      });
+    }
   }
 
   const normalList = shortcuts.filter((s) => s.isNormalShortcut);
   const evalList = normalList.length > 0 ? normalList : shortcuts;
   const writableList = evalList.filter((s) => s.writable !== false);
   const patchedShortcuts = evalList.filter((s) => s.hasDebugPort).map((s) => s.path);
+  const hasUnshadowedReadOnlyUnpatched =
+    platform === 'linux' && evalList.some((s) => s.writable === false && !s.hasDebugPort);
+
   const normalShortcutEnabled =
-    writableList.length > 0
-      ? writableList.every((s) => s.hasDebugPort)
-      : patchedShortcuts.length > 0;
+    platform === 'linux' && hasUnshadowedReadOnlyUnpatched
+      ? false
+      : writableList.length > 0
+        ? writableList.every((s) => s.hasDebugPort)
+        : patchedShortcuts.length > 0;
 
   const result = {
-    supported: process.platform === 'win32',
+    supported: platformMeta.supported,
+    platform: platformMeta.platform,
+    launcherKind: platformMeta.launcherKind,
+    inPlaceNormalIconSupported: platformMeta.inPlaceNormalIconSupported,
+    cliLaunchCommand: platformMeta.cliLaunchCommand,
+    activePortFile,
+    activePort,
+    nativeActivePortDetected,
     normalShortcutEnabled,
     anyShortcutEnabled: patchedShortcuts.length > 0,
     port: safePort,
@@ -608,7 +1523,7 @@ export async function inspectNormalShortcuts({ searchDirs = null, dataDir = '', 
     patchedShortcuts,
   };
 
-  if (!isCustomSearch) {
+  if (!isCustomSearch && !isCustomEnv) {
     try {
       mkdirSync(resolvedDataDir, { recursive: true });
       writeFileSync(cachePath, `${JSON.stringify({ signature, updatedAt: Date.now(), result }, null, 2)}\n`, 'utf8');
@@ -621,32 +1536,223 @@ export async function inspectNormalShortcuts({ searchDirs = null, dataDir = '', 
 }
 
 /**
- * Enable in-place `--remote-debugging-port=<port>` on all standard Antigravity.lnk shortcuts,
- * backing up original arguments losslessly into `shortcut-backup.json` (zero interruption to running host).
+ * Enable `--remote-debugging-port=<port>` auto-load losslessly across:
+ *   - Windows: patches standard `Antigravity.lnk` shortcuts in-place with backup
+ *   - Linux: creates/patches XDG user override `~/.local/share/applications/*.desktop` (never touches `/usr/share/applications`)
+ *   - macOS: creates/updates non-destructive `~/Applications/Antigravity (Prism Glass).app` launcher (never breaks app signature)
  */
 export async function enableNormalShortcutAutoLoad({
   port = DEFAULT_DEBUG_PORT,
   searchDirs = null,
+  readOnlySearchDirs = null,
   dataDir = '',
+  platform = process.platform,
+  env = process.env,
+  homeDir = homedir(),
+  profileDir = '',
 } = {}) {
   const resolvedDataDir = resolveDefaultPrismDataDir(dataDir);
   const backupPath = join(resolvedDataDir, 'shortcut-backup.json');
-  const safePort = Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535 ? Number(port) : DEFAULT_DEBUG_PORT;
-  const before = await inspectNormalShortcuts({ searchDirs, dataDir: resolvedDataDir, port: safePort });
+  const safePort = normalizeSafePort(port);
+  const inspectOpts = { searchDirs, readOnlySearchDirs, dataDir: resolvedDataDir, port: safePort, platform, env, homeDir, profileDir };
+  const before = await inspectNormalShortcuts(inspectOpts);
   const backup = readShortcutBackup(backupPath);
 
+  if (platform === 'linux') {
+    const errors = [];
+    let updatedCount = 0;
+    let alreadyPatchedCount = 0;
+    const xdgUserAppsDir =
+      Array.isArray(searchDirs) && searchDirs[0]
+        ? resolve(searchDirs[0])
+        : join(String(env.XDG_DATA_HOME || '').trim() || join(homeDir, '.local', 'share'), 'applications');
+
+    const targets = before.shortcuts.filter((s) => s.isNormalShortcut);
+    const writableTargets = targets.filter((s) => s.writable !== false);
+    const readOnlySystemTargets = targets.filter((s) => s.writable === false);
+
+    // 1. Patch existing user-writable .desktop shortcuts in place with lossless backup
+    for (const s of writableTargets) {
+      try {
+        const curContent = readFileSync(s.path, 'utf8');
+        const nextContent = patchDesktopEntryContent(curContent, safePort);
+        const key = shortcutBackupKey(s.path, platform);
+        if (!backup.entries[key]) {
+          backup.entries[key] = {
+            path: s.path,
+            kind: 'desktop-entry',
+            originalArguments: s.hasDebugPort ? stripDesktopExecValue(s.arguments) : s.arguments,
+            originalContent: s.hasDebugPort ? stripDesktopEntryContent(curContent) : curContent,
+            targetPath: s.targetPath,
+            backedUpAt: new Date().toISOString(),
+          };
+        }
+        if (nextContent === curContent) {
+          alreadyPatchedCount += 1;
+        } else {
+          writeFileSync(s.path, nextContent, 'utf8');
+          updatedCount += 1;
+        }
+      } catch (err) {
+        errors.push(`${s.path}: ${err.message}`);
+      }
+    }
+
+    // 2. For unshadowed read-only system .desktop entries, create non-destructive XDG user override
+    for (const sysEntry of readOnlySystemTargets) {
+      if (sysEntry.hasDebugPort && sysEntry.debugPort === safePort) {
+        alreadyPatchedCount += 1;
+        continue;
+      }
+      const overridePath = join(xdgUserAppsDir, basename(sysEntry.path));
+      try {
+        mkdirSync(dirname(overridePath), { recursive: true });
+        const srcContent = readFileSync(sysEntry.path, 'utf8');
+        const nextContent = patchDesktopEntryContent(srcContent, safePort);
+        const existed = existsSync(overridePath);
+        const curExisting = existed ? readFileSync(overridePath, 'utf8') : '';
+        const key = shortcutBackupKey(overridePath, platform);
+        if (!backup.entries[key]) {
+          backup.entries[key] = {
+            path: overridePath,
+            kind: 'desktop-entry',
+            createdByPrism: !existed,
+            overriddenFrom: sysEntry.path,
+            originalArguments: stripDesktopExecValue(sysEntry.arguments),
+            ...(existed ? { originalContent: stripDesktopEntryContent(curExisting) } : {}),
+            targetPath: sysEntry.targetPath,
+            backedUpAt: new Date().toISOString(),
+          };
+        }
+        if (existed && curExisting === nextContent) {
+          alreadyPatchedCount += 1;
+        } else {
+          writeFileSync(overridePath, nextContent, 'utf8');
+          updatedCount += 1;
+        }
+      } catch (err) {
+        errors.push(`${overridePath}: ${err.message}`);
+      }
+    }
+
+    // 3. Fallback when no desktop entry exists anywhere yet, but antigravity binary is found
+    if (targets.length === 0) {
+      const exe = resolveAntigravityExe({ platform, env, homeDir });
+      if (exe) {
+        const newDesktop = join(xdgUserAppsDir, 'antigravity.desktop');
+        try {
+          mkdirSync(dirname(newDesktop), { recursive: true });
+          const content = buildLinuxDesktopEntryContent({ exe, port: safePort, name: 'Antigravity', icon: 'antigravity' });
+          const key = shortcutBackupKey(newDesktop, platform);
+          if (!backup.entries[key]) {
+            backup.entries[key] = {
+              path: newDesktop,
+              kind: 'desktop-entry',
+              originalArguments: '',
+              targetPath: exe,
+              createdByPrism: true,
+              backedUpAt: new Date().toISOString(),
+            };
+          }
+          writeFileSync(newDesktop, content, { encoding: 'utf8', mode: 0o644 });
+          updatedCount += 1;
+        } catch (err) {
+          errors.push(`${newDesktop}: ${err.message}`);
+        }
+      }
+    }
+
+    writeShortcutBackup(backupPath, backup);
+    const after = await inspectNormalShortcuts(inspectOpts);
+    return {
+      ok: errors.length === 0 || after.normalShortcutEnabled,
+      action: 'enabled',
+      updatedCount,
+      alreadyPatchedCount,
+      errors,
+      ...after,
+    };
+  }
+
+  if (platform === 'darwin') {
+    const errors = [];
+    let updatedCount = 0;
+    let alreadyPatchedCount = 0;
+    const sourceAppBundle = resolveMacAntigravityAppBundle({ env, homeDir }) || '/Applications/Antigravity.app';
+    const existingTargets = before.shortcuts.filter((s) => s.writable !== false);
+
+    if (existingTargets.length > 0) {
+      for (const s of existingTargets) {
+        if (s.hasDebugPort && s.debugPort === safePort) {
+          alreadyPatchedCount += 1;
+          continue;
+        }
+        try {
+          writeMacLauncherApp({ appPath: s.path, port: safePort, sourceAppBundle });
+          const key = shortcutBackupKey(s.path, platform);
+          if (!backup.entries[key]) {
+            backup.entries[key] = {
+              path: s.path,
+              kind: 'macos-app',
+              originalArguments: '',
+              targetPath: sourceAppBundle,
+              createdByPrism: true,
+              backedUpAt: new Date().toISOString(),
+            };
+          }
+          updatedCount += 1;
+        } catch (err) {
+          errors.push(`${s.path}: ${err.message}`);
+        }
+      }
+    } else {
+      const targetDir = Array.isArray(searchDirs) && searchDirs[0]
+        ? resolve(searchDirs[0])
+        : join(homeDir, 'Applications');
+      const appPath = join(targetDir, MAC_PRISM_APP_NAME);
+      try {
+        writeMacLauncherApp({ appPath, port: safePort, sourceAppBundle });
+        const key = shortcutBackupKey(appPath, platform);
+        if (!backup.entries[key]) {
+          backup.entries[key] = {
+            path: appPath,
+            kind: 'macos-app',
+            originalArguments: '',
+            targetPath: sourceAppBundle,
+            createdByPrism: true,
+            backedUpAt: new Date().toISOString(),
+          };
+        }
+        updatedCount += 1;
+      } catch (err) {
+        errors.push(`${appPath}: ${err.message}`);
+      }
+    }
+
+    writeShortcutBackup(backupPath, backup);
+    const after = await inspectNormalShortcuts(inspectOpts);
+    return {
+      ok: errors.length === 0 || after.normalShortcutEnabled,
+      action: 'enabled',
+      updatedCount,
+      alreadyPatchedCount,
+      errors,
+      ...after,
+    };
+  }
+
+  // Windows `.lnk` path (original behavior preserved 100%)
   const updates = [];
   let alreadyPatchedCount = 0;
 
   const targets = before.shortcuts.filter((s) => s.isNormalShortcut);
-  if (targets.length === 0 && process.platform === 'win32') {
-    // Fallback if no stock Antigravity.lnk exists yet: create normal Antigravity.lnk in first searchDir or Desktop
-    const exe = resolveAntigravityExe();
+  if (targets.length === 0 && platform === 'win32') {
+    const exe = resolveAntigravityExe({ platform, env, homeDir });
     if (exe) {
-      const folder = Array.isArray(searchDirs) && searchDirs[0] ? resolve(searchDirs[0]) : join(homedir(), 'Desktop');
+      const folder = Array.isArray(searchDirs) && searchDirs[0] ? resolve(searchDirs[0]) : join(homeDir, 'Desktop');
       mkdirSync(folder, { recursive: true });
       const newLnk = join(folder, 'Antigravity.lnk');
-      const key = newLnk.toLowerCase();
+      const key = shortcutBackupKey(newLnk, platform);
       if (!backup.entries[key]) {
         backup.entries[key] = {
           path: newLnk,
@@ -666,7 +1772,7 @@ export async function enableNormalShortcutAutoLoad({
   } else {
     for (const s of targets) {
       if (!s.writable) continue;
-      const key = s.path.toLowerCase();
+      const key = shortcutBackupKey(s.path, platform);
       if (!backup.entries[key]) {
         backup.entries[key] = {
           path: s.path,
@@ -688,7 +1794,7 @@ export async function enableNormalShortcutAutoLoad({
   const writeResults = updates.length > 0 ? await writeWindowsLnkUpdates(updates) : [];
   const errors = writeResults.filter((r) => !r.ok).map((r) => `${r.path}: ${r.error}`);
   const updatedCount = writeResults.filter((r) => r.ok).length;
-  const after = await inspectNormalShortcuts({ searchDirs, dataDir: resolvedDataDir, port: safePort });
+  const after = await inspectNormalShortcuts(inspectOpts);
 
   return {
     ok: errors.length === 0 || after.normalShortcutEnabled,
@@ -701,19 +1807,127 @@ export async function enableNormalShortcutAutoLoad({
 }
 
 /**
- * Losslessly restore stock arguments on all patched Antigravity.lnk shortcuts from `shortcut-backup.json`.
+ * Losslessly restore stock shortcuts / remove Prism-created XDG `.desktop` overrides or macOS `.app` launchers.
  */
-export async function disableNormalShortcutAutoLoad({ searchDirs = null, dataDir = '' } = {}) {
+export async function disableNormalShortcutAutoLoad({
+  searchDirs = null,
+  readOnlySearchDirs = null,
+  dataDir = '',
+  platform = process.platform,
+  env = process.env,
+  homeDir = homedir(),
+  profileDir = '',
+} = {}) {
   const resolvedDataDir = resolveDefaultPrismDataDir(dataDir);
   const backupPath = join(resolvedDataDir, 'shortcut-backup.json');
-  const before = await inspectNormalShortcuts({ searchDirs, dataDir: resolvedDataDir });
+  const inspectOpts = { searchDirs, readOnlySearchDirs, dataDir: resolvedDataDir, platform, env, homeDir, profileDir };
+  const before = await inspectNormalShortcuts(inspectOpts);
   const backup = readShortcutBackup(backupPath);
 
+  if (platform === 'linux') {
+    const errors = [];
+    let restoredCount = 0;
+    const candidateMap = new Map(before.shortcuts.map((s) => [shortcutBackupKey(s.path, platform), s]));
+
+    for (const [key, entry] of Object.entries(backup.entries)) {
+      if (entry?.kind && entry.kind !== 'desktop-entry') continue;
+      if (!candidateMap.has(key) && entry?.path && existsSync(entry.path) && /\.desktop$/i.test(entry.path)) {
+        candidateMap.set(key, {
+          path: entry.path,
+          writable: true,
+          hasDebugPort: true,
+          arguments: '',
+        });
+      }
+    }
+
+    for (const [key, s] of candidateMap.entries()) {
+      if (s.writable === false) continue;
+      const { key: bkKey, entry: bEntry } = getBackupEntry(backup, s.path, platform);
+      if (bEntry?.createdByPrism && existsSync(s.path)) {
+        try {
+          rmSync(s.path, { force: true });
+          restoredCount += 1;
+          delete backup.entries[bkKey];
+          continue;
+        } catch (err) {
+          errors.push(`${s.path}: ${err.message}`);
+          continue;
+        }
+      }
+      try {
+        if (!existsSync(s.path)) {
+          delete backup.entries[bkKey];
+          continue;
+        }
+        const curContent = readFileSync(s.path, 'utf8');
+        const strippedCur = stripDesktopEntryContent(curContent);
+        const restoredContent =
+          bEntry && typeof bEntry.originalContent === 'string' && stripDesktopEntryContent(bEntry.originalContent) === strippedCur
+            ? bEntry.originalContent
+            : strippedCur;
+        if (restoredContent !== curContent) {
+          writeFileSync(s.path, restoredContent, 'utf8');
+          restoredCount += 1;
+        }
+        delete backup.entries[bkKey];
+      } catch (err) {
+        errors.push(`${s.path}: ${err.message}`);
+      }
+    }
+
+    writeShortcutBackup(backupPath, backup);
+    const after = await inspectNormalShortcuts(inspectOpts);
+    return {
+      ok: errors.length === 0,
+      action: 'disabled',
+      restoredCount,
+      errors,
+      ...after,
+    };
+  }
+
+  if (platform === 'darwin') {
+    const errors = [];
+    let restoredCount = 0;
+    const candidatePaths = new Set(before.shortcuts.filter((s) => s.writable !== false).map((s) => s.path));
+    for (const entry of Object.values(backup.entries)) {
+      if (entry?.kind === 'macos-app' && entry?.path && existsSync(entry.path)) {
+        candidatePaths.add(entry.path);
+      }
+    }
+
+    for (const appPath of candidatePaths) {
+      const { key: bkKey } = getBackupEntry(backup, appPath, platform);
+      // Safety guardrail: only delete `.app` bundles positively verified as Prism-managed
+      const inspected = inspectMacLauncherApp(appPath);
+      if (!inspected?.isPrismManaged) continue;
+      try {
+        rmSync(appPath, { recursive: true, force: true });
+        restoredCount += 1;
+        delete backup.entries[bkKey];
+      } catch (err) {
+        errors.push(`${appPath}: ${err.message}`);
+      }
+    }
+
+    writeShortcutBackup(backupPath, backup);
+    const after = await inspectNormalShortcuts(inspectOpts);
+    return {
+      ok: errors.length === 0,
+      action: 'disabled',
+      restoredCount,
+      errors,
+      ...after,
+    };
+  }
+
+  // Windows `.lnk` path (original behavior preserved 100%)
   const updates = [];
   const candidateMap = new Map(before.shortcuts.map((s) => [s.path.toLowerCase(), s]));
 
-  // Include any backed-up paths that might also exist
   for (const [key, entry] of Object.entries(backup.entries)) {
+    if (entry?.kind && entry.kind !== 'lnk') continue;
     if (!candidateMap.has(key) && entry?.path && existsSync(entry.path)) {
       candidateMap.set(key, {
         path: entry.path,
@@ -759,7 +1973,7 @@ export async function disableNormalShortcutAutoLoad({ searchDirs = null, dataDir
   }
 
   writeShortcutBackup(backupPath, backup);
-  const after = await inspectNormalShortcuts({ searchDirs, dataDir: resolvedDataDir });
+  const after = await inspectNormalShortcuts(inspectOpts);
 
   return {
     ok: errors.length === 0,
@@ -901,6 +2115,7 @@ export class CdpSession {
     this.handlers = new Map();
     this.closeHandlers = [];
     this.closed = false;
+    this._finalized = false;
     this._rxBuf = initialHead.length > 0 ? Buffer.from(initialHead) : Buffer.alloc(0);
     this._fragChunks = [];
 
@@ -910,20 +2125,26 @@ export class CdpSession {
     });
 
     const handleSocketDone = () => {
-      if (this.closed) return;
-      this.closed = true;
-      for (const { reject } of this.pending.values()) {
-        reject(new Error('CDP socket closed'));
-      }
-      this.pending.clear();
-      for (const fn of this.closeHandlers.splice(0)) {
-        try { fn(); } catch { /* ignore */ }
-      }
+      this._finalizeClosed('CDP socket closed');
     };
 
     socket.on('close', handleSocketDone);
     socket.on('end', handleSocketDone);
     socket.on('error', () => {});
+  }
+
+  _finalizeClosed(reason = 'CDP socket closed') {
+    if (this._finalized) return;
+    this._finalized = true;
+    this.closed = true;
+    const err = new Error(reason);
+    for (const { reject } of this.pending.values()) {
+      reject(err);
+    }
+    this.pending.clear();
+    for (const fn of this.closeHandlers.splice(0)) {
+      try { fn(); } catch { /* ignore */ }
+    }
   }
 
   _drainFrames() {
@@ -1122,7 +2343,7 @@ export class CdpSession {
   }
 
   close() {
-    if (this.closed) return;
+    if (this.closed && this._finalized) return;
     this.closed = true;
     try {
       this.socket.write(encodeWsClientCloseFrame());
@@ -1137,6 +2358,7 @@ export class CdpSession {
     } catch {
       /* ignore */
     }
+    this._finalizeClosed('CDP session closed');
   }
 }
 
@@ -1739,9 +2961,9 @@ export function buildHostMicroBootstrap({
   return [
     ';(()=>{var W=window,D=document;if(W.top&&W!==W.top)return{ok:!1};',
     `var T=${safeJsonLiteral(capToken)},B=${safeJsonLiteral(hostPrefix)}+T,P="agy-prism-",K="__agyPrism",N=K+"Panel",BT=K+"Bootstrapped",SS=K+"Sse",KT=K+"Kt",ON=K+"On",PS=K+"PanicStrip",SM=K+"SummonPanel",SC="static-css",PL=P+"panel-loader",SL=P+"stage-loader",PI=P+"pill",pb=W[K+"HostBase"]||"",sb=${showStubPill},kc=0,E=D.documentElement,H=D.head||E,nw=Date.now;W[ON]=!!${isSkinOn};`,
-    'var $=i=>D.getElementById(i),pd=e=>{e.preventDefault();e.stopPropagation()},isL=n=>n&&n.dataset&&n.dataset.prismLazyStub==="1",ds=o=>{try{o&&o.destroy&&o.destroy()}catch(_){}},rm=n=>n&&n.remove(),',
+    'var $=i=>D.getElementById(i),pd=e=>{e.preventDefault();e.stopPropagation()},isL=n=>n?.dataset?.prismLazyStub==="1",ds=o=>{try{o?.destroy?.()}catch(_){}},rm=n=>n&&n.remove(),',
     'sk=a=>{if(!a||!sb||W[N]||!W[BT]){if(W[KT]){clearTimeout(W[KT]);clearInterval(W[KT]);W[KT]=0}kc=0;return}if(!W[KT])W[KT]=setTimeout(()=>{W[KT]=0;if(!W[BT]||W[N]||!sb)return;if(!D.hidden)kc=ep(W[ON])?kc+1:0;sk(1)},kc>5?10000:kc>3?5000:1500)},',
-    'clr=all=>{if(E)Array.from(E.attributes).forEach(a=>{if(/^data-(?:agy-)?prism/.test(a.name)&&(all||a.name!=="data-agy-prism-panel"))E.removeAttribute(a.name)});try{var en=W.electronNative;if(en&&en.setTitleBarOverlay){var lt=D.body&&D.body.classList.contains("theme-light");en.setTitleBarOverlay({color:lt?"#FFFFFF":"#131313",symbolColor:lt?"#000000":"#FAFAFA"})}}catch(_){}},',
+    'clr=all=>{if(E)Array.from(E.attributes).forEach(a=>{if(/^data-(?:agy-)?prism/.test(a.name)&&(all||a.name!=="data-agy-prism-panel"))E.removeAttribute(a.name)});try{var en=W.electronNative;if(en?.setTitleBarOverlay){var lt=D.body?.classList.contains("theme-light");en.setTitleBarOverlay({color:lt?"#FFFFFF":"#131313",symbolColor:lt?"#000000":"#FAFAFA"})}}catch(_){}},',
     'ss=r=>{W[ON]=!1;try{W[K]&&W[K].apply?W[K].apply({skinEnabled:!1,stateRev:r||0}):ds(W[K])}catch(_){ds(W[K])}("css,"+SC+",caret-css,stage,fx-canvas,wco-pill,topbar-pills,stage-loader").split(",").forEach(k=>rm($(P+k)));clr(0)},',
     'sa=()=>{W[ON]=!1;sk(0);ds(W[K]);ds(W[N]);D.querySelectorAll(\'[id^="\'+P+\'"],.prism-corner-orb\').forEach(rm);clr(1)},',
     'pp=(p,on)=>{if(!isL(p))return;var en=on!==!1,se=en?"true":"false",d=p.dataset,s=p.style,rg="rgba(";if(d.skinEnabled===se)return;d.skinEnabled=se;p.textContent=en?"\\u25C6 Prism":"\\u25C7 Prism \\u00B7 OFF";s.color=en?"#e2e8f0":"#94a3b8";s.background=rg+"20,20,26,"+(en?".76)":".52)");s.borderColor=rg+(en?"52,211,153,.42)":"148,163,184,.28)");s.opacity=en?"1":".78"},',
@@ -1750,12 +2972,12 @@ export function buildHostMicroBootstrap({
     'ld=(id,u,f)=>{var ex=$(id);if(ex){if(!f)return;rm(ex)}var s=D.createElement("script");s.id=id;s.async=!0;s.onerror=()=>{rm(s);if(id===PL){var p=$(PI);if(isL(p)){p.dataset.skinEnabled="";pp(p,W[ON])}sk(1)}};s.src=B+u+(u.indexOf("?")>0?"&":"?")+"t="+nw();H.appendChild(s)},',
     'css=()=>{var l=$(P+SC);if(!l){l=D.createElement("link");l.id=P+SC;l.rel="stylesheet";H.appendChild(l)}l.href=B+"/static.css?t="+nw()},',
     'sp=m=>{var pn=W[N];if(!pn)return;sk(0);if(m.skinVersion&&pn.version!==m.skinVersion)ld(PL,"/panel.js",1);else if(pn.syncState&&m.data)pn.syncState(m.data)},',
-    'rpc=(m,p)=>{var o=typeof m==="string"&&m[0]==="{"?JSON.parse(m):{id:"r"+nw(),method:m,params:p||{}};return W.fetch(B+"/rpc",{method:"POST",headers:{"Content-Type":"application/json","X-Prism-Token":T},body:JSON.stringify(o)}).then(r=>r.json()).then(e=>{if(e&&e.ok===!1)throw Error(e.error||"rpc");var res=e?e.result:null;if(o.method==="skin.toggle"&&res&&typeof res.skinEnabled==="boolean"){ep(res.skinEnabled);if(!res.skinEnabled)ss(res.stateRev);else{W[BT]=!0;if(!W[K]&&!$(P+SC)){var sm=res.state&&res.state.config&&res.state.config.startupMode;if(sm===SC)css();else if(!$(SL))ld(SL,"/stage.js",1)}}}return res})},',
-    'sum=()=>{sk(0);if(W[N]&&W[N].toggle)return W[N].toggle();if($(PL))return;var p=$(PI);if(isL(p))p.style.opacity=".55";ld(PL,"/panel.js?open=1",1)};',
+    'rpc=(m,p)=>{var o=typeof m==="string"&&m[0]==="{"?JSON.parse(m):{id:"r"+nw(),method:m,params:p||{}};return W.fetch(B+"/rpc",{method:"POST",headers:{"Content-Type":"application/json","X-Prism-Token":T},body:JSON.stringify(o)}).then(r=>r.json()).then(e=>{if(e&&e.ok===!1)throw Error(e.error||"rpc");var res=e?e.result:null;if(o.method==="skin.toggle"&&res&&typeof res.skinEnabled==="boolean"){ep(res.skinEnabled);if(!res.skinEnabled)ss(res.stateRev);else{W[BT]=!0;if(!W[K]&&!$(P+SC)){var sm=res.state?.config?.startupMode;if(sm===SC)css();else if(!$(SL))ld(SL,"/stage.js",1)}}}return res})},',
+    'sum=()=>{sk(0);if(W[N]?.toggle)return W[N].toggle();if($(PL))return;var p=$(PI);if(isL(p))p.style.opacity=".55";ld(PL,"/panel.js?open=1",1)};',
     'sk(0);W[K+"HostBase"]=B;W[K+"CapToken"]=T;W[K+"RpcUrl"]=B+"/rpc";W[BT]=!0;W[K+"Call"]=rpc;W[SM]=sum;W[PS]=w=>{W[BT]=!1;sk(0);try{if(W[SS]){W[SS].close();W[SS]=null}}catch(_){}sa();rpc("skin.panicRestore",{reason:w||"panic"}).catch(()=>{})};',
-    'if(!W[K+"KeysBound"]){W[K+"KeysBound"]=!0;var esc=[];W.addEventListener("keydown",e=>{var k=String(e.key||""),kl=k.toLowerCase(),c=(e.ctrlKey||e.metaKey)&&e.altKey;if(c&&e.shiftKey&&kl==="r"){pd(e);W[PS]("Ctrl+Alt+Shift+R");return}if(k==="Escape"&&!e.repeat){var n=nw();esc=esc.filter(t=>n-t<=900);esc.push(n);if(esc.length>=4){esc=[];pd(e);W[PS]("4x-Escape");return}}else if(k!=="Escape")esc=[];if(c&&!e.shiftKey&&kl==="w"){if(W[N]&&W[N].toggle)return;pd(e);W[SM]()}},!0)}',
+    'if(!W[K+"KeysBound"]){W[K+"KeysBound"]=!0;var esc=[];W.addEventListener("keydown",e=>{var k=e.key||"",kl=k.toLowerCase(),cd=e.code,c=(e.ctrlKey||e.metaKey)&&e.altKey;if(c&&e.shiftKey&&(kl==="r"||cd==="KeyR")){pd(e);W[PS]("Ctrl+Alt+Shift+R");return}if(k==="Escape"&&!e.repeat){if(e.target?.closest?.(".monaco-editor")){esc=[];return}var n=nw();esc=esc.filter(t=>n-t<=900);esc.push(n);if(esc.length>=4){esc=[];pd(e);W[PS]("4x-Escape");return}}else if(k!=="Escape")esc=[];if(c&&!e.shiftKey&&(kl==="w"||cd==="KeyW")){if(W[N]?.toggle)return;pd(e);W[SM]()}},!0)}',
     'ep(W[ON]);sk(1);',
-    'if(W.EventSource){if(!W[SS]||W[SS].readyState===2||pb!==B){try{W[SS]&&W[SS].close()}catch(_){}try{W[SS]=new W.EventSource(B+"/events")}catch(_){}}if(W[SS])W[SS].onmessage=v=>{try{if(!W[BT])return;var m=JSON.parse(v.data),on=m.skinEnabled!==!1,tm=m.data&&m.data.config&&m.data.config.triggerMode;if(m.event&&m.event!=="state")return;if(typeof tm==="string")sb=tm!=="shortcut-only"?1:0;var curP=$(PI);if(!sb&&isL(curP)){rm(curP);sk(0);W[ON]=on}else{ep(on);sk(1)}if(!on){ss(m.stateRev);sp(m);return}if(m.startupMode===SC){ds(W[K]);css()}else{rm($(P+SC));var sk0=W[K],okV=sk0&&(!m.skinVersion||sk0.version===m.skinVersion);if(okV&&sk0.applyPayload&&m.skinPayload)sk0.applyPayload(m.skinPayload);else{if(m.skinPayload)W.__AGY_PRISM_BOOT_PAYLOAD__=m.skinPayload;ld(SL,"/stage.js",1)}}sp(m)}catch(_){}}}',
+    'if(W.EventSource){if(!W[SS]||W[SS].readyState===2||pb!==B){try{W[SS]?.close()}catch(_){}try{W[SS]=new W.EventSource(B+"/events")}catch(_){}}if(W[SS])W[SS].onmessage=v=>{try{if(!W[BT])return;var m=JSON.parse(v.data),on=m.skinEnabled!==!1,tm=m.data?.config?.triggerMode;if(m.event&&m.event!=="state")return;if(typeof tm==="string")sb=tm!=="shortcut-only"?1:0;var curP=$(PI);if(!sb&&isL(curP)){rm(curP);sk(0);W[ON]=on}else{ep(on);sk(1)}if(!on){ss(m.stateRev);sp(m);return}if(m.startupMode===SC){ds(W[K]);css()}else{rm($(P+SC));var sk0=W[K],okV=sk0&&(!m.skinVersion||sk0.version===m.skinVersion);if(okV&&sk0.applyPayload&&m.skinPayload)sk0.applyPayload(m.skinPayload);else{if(m.skinPayload)W.__AGY_PRISM_BOOT_PAYLOAD__=m.skinPayload;ld(SL,"/stage.js",1)}}sp(m)}catch(_){}}}',
     `if(${isSkinOn}){var go=()=>{${isStatic}?(css()):((W[K]&&W[K].version===${safeJsonLiteral(PRISM_DOM.skinVersion)})||ld(SL,"/stage.js",1))};W.requestIdleCallback?W.requestIdleCallback(go,{timeout:250}):setTimeout(go,16)}`,
     'return{ok:!0}})()',
   ].join('');
@@ -1865,6 +3087,9 @@ export function createPassiveCdpBridge({
     phase: 'standby',
     cdpReachable: false,
     port: cdpPort || DEFAULT_DEBUG_PORT,
+    platform: process.platform,
+    activePortFile: '',
+    portSource: '',
     browser: '',
     browserSessionId: '',
     pluginEnabled: true,
@@ -2070,11 +3295,18 @@ export function createPassiveCdpBridge({
     }
     const configured = Number(st?.config?.debugPort || DEFAULT_DEBUG_PORT);
     const set = new Set([configured, DEFAULT_DEBUG_PORT]);
-    const pf = readDevToolsActivePort(profileDir);
+    const activePorts = listDevToolsActivePorts(profileDir);
+    const pf = activePorts[0] || null;
     // Never hijack shared port 9222 uninvited on cold boot unless configured or manually awakened,
     // while still honoring ephemeral ports written by Antigravity (--remote-debugging-port=0).
     if (pf?.port && (allowAnyActivePort || pf.port !== 9222 || pf.port === configured || sessionForcedWake)) {
       set.add(pf.port);
+    }
+    for (let i = 1; i < activePorts.length; i += 1) {
+      const alt = activePorts[i];
+      if (alt?.port && (allowAnyActivePort || alt.port !== 9222 || alt.port === configured || sessionForcedWake)) {
+        set.add(alt.port);
+      }
     }
     return [...set].filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
   };
@@ -2410,7 +3642,8 @@ export function createPassiveCdpBridge({
       return getStatus();
     }
 
-    const portFile = readDevToolsActivePort(profileDir);
+    const portFiles = listDevToolsActivePorts(profileDir);
+    const portFile = portFiles[0] || null;
     idleTickCount += 1;
     if (!immediateWake && activeTargets.size === 0 && !portFile && Date.now() - bootedAtMs > 20_000 && idleTickCount % 4 !== 0) {
       return getStatus();
@@ -2434,6 +3667,9 @@ export function createPassiveCdpBridge({
         phase: 'standby',
         cdpReachable: false,
         port: ports[0] || DEFAULT_DEBUG_PORT,
+        platform: process.platform,
+        activePortFile: portFile?.file || '',
+        portSource: '',
         browser: '',
         browserSessionId: '',
         pluginEnabled: true,
@@ -2481,10 +3717,14 @@ export function createPassiveCdpBridge({
 
       if (activeTargets.size > 0) sessionAwake = true;
 
+      const matchedPortFile = portFiles.find((pf) => pf.port === activeProbe.port) || null;
       lastStatus = {
         phase: activeTargets.size > 0 ? 'attached' : 'standby',
         cdpReachable: true,
         port: activeProbe.port,
+        platform: process.platform,
+        activePortFile: matchedPortFile?.file || portFile?.file || '',
+        portSource: matchedPortFile ? 'active-port-file' : 'configured-port',
         browser: activeProbe.browser,
         browserSessionId,
         pluginEnabled: true,
