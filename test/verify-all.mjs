@@ -12353,6 +12353,7 @@ async function main() {
           pause() { el.paused = true; },
           play() { el.paused = false; return Promise.resolve(); },
           load() { el.loadCalled = (el.loadCalled || 0) + 1; },
+          getBoundingClientRect() { return { width: 1280, height: 800, top: 0, left: 0, right: 1280, bottom: 800 }; },
         };
         Object.defineProperty(el, 'id', {
           get() { return el._id; },
@@ -12475,6 +12476,13 @@ async function main() {
         fetch: (u, o) => {
           const urlStr = String(u);
           vmFetchUrls.push(urlStr);
+          if (urlStr.includes('plugin://stalled-web-p308/') && o?.method === 'HEAD') {
+            return new Promise((_resolve, reject) => {
+              if (o?.signal) {
+                o.signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })), { once: true });
+              }
+            });
+          }
           if (urlStr.includes('/media/vid-next') && o?.method === 'HEAD') {
             releaseObservedBeforeHead = Boolean(vNodes[0] && vNodes[0]._src === '' && vNodes[0].loadCalled > 0);
             return new Promise((r) => setTimeout(() => r({ ok: true, status: 200 }), 25));
@@ -12658,6 +12666,51 @@ async function main() {
         const iframes = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
         assert.equal(iframes.length, 1);
         assert.equal(iframes[0]._src, 'plugin://test-p308/media-proxy/web/web-p308/index.html');
+
+        // Stalled plugin:// HEAD probe for web/scene-live MUST fall back to loopback HTTP (never mount blank plugin:// iframe)
+        const stalledHeadBefore = vmFetchUrls.filter((u) => u.includes('plugin://stalled-web-p308/')).length;
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'scene-stalled-1',
+            kind: 'scene',
+            sceneMode: 'live',
+            mediaUrl: 'http://127.0.0.1:49152/scene-live/scene-stalled-1',
+            sceneLiveUrl: 'http://127.0.0.1:49152/scene-live/scene-stalled-1',
+            pluginSceneLiveUrl: 'plugin://stalled-web-p308/media-proxy/scene-live/scene-stalled-1',
+          },
+        });
+        await sleep(430);
+        const iframesAfterStall = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        assert.equal(iframesAfterStall.length, 1, 'Expected fallback scene-live iframe after stalled plugin:// HEAD');
+        assert.equal(
+          iframesAfterStall[0]._src,
+          'http://127.0.0.1:49152/scene-live/scene-stalled-1',
+          `Stalled plugin:// web/scene probe should fall back to loopback HTTP, got ${iframesAfterStall[0]._src}`,
+        );
+        const stalledHeadAfterFirst = vmFetchUrls.filter((u) => u.includes('plugin://stalled-web-p308/')).length;
+        assert.equal(stalledHeadAfterFirst - stalledHeadBefore, 1, 'Expected exactly 1 HEAD probe on stalled plugin:// origin');
+
+        // Subsequent switch on the blacklisted origin must bypass HEAD and mount loopback HTTP immediately (0 extra probes)
+        p308.applyPayload({
+          skinEnabled: true,
+          config: { switchTransition: 'cut', layerScale: 100, parallaxEnabled: false },
+          activeItem: {
+            id: 'scene-stalled-2',
+            kind: 'scene',
+            sceneMode: 'live',
+            mediaUrl: 'http://127.0.0.1:49152/scene-live/scene-stalled-2',
+            sceneLiveUrl: 'http://127.0.0.1:49152/scene-live/scene-stalled-2',
+            pluginSceneLiveUrl: 'plugin://stalled-web-p308/media-proxy/scene-live/scene-stalled-2',
+          },
+        });
+        await sleep(30);
+        const iframesAfterBlacklisted = vmDoc.getElementById('agy-prism-stage').querySelectorAll('iframe');
+        assert.equal(iframesAfterBlacklisted.length, 1);
+        assert.equal(iframesAfterBlacklisted[0]._src, 'http://127.0.0.1:49152/scene-live/scene-stalled-2');
+        const stalledHeadAfterSecond = vmFetchUrls.filter((u) => u.includes('plugin://stalled-web-p308/')).length;
+        assert.equal(stalledHeadAfterSecond, stalledHeadAfterFirst, 'Blacklisted plugin:// origin should not be re-probed before TTL expiry');
       } finally {
         p308?.destroy?.();
       }

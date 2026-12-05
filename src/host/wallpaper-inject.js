@@ -7492,13 +7492,14 @@
 
       var webPluginMatch = /^plugin:\/\/[^/?#]+/i.exec(pluginWebUrl);
       var webPluginOriginKey = webPluginMatch ? webPluginMatch[0].toLowerCase() : '';
-      var usePluginWeb = Boolean(
+      var canTryPluginWeb = Boolean(
         isCrossSchemeLoopbackUrl(mediaUrl) &&
         pluginWebUrl &&
         /^plugin:\/\//i.test(pluginWebUrl) &&
         !(webPluginOriginKey && isPluginOriginDead(webPluginOriginKey))
       );
-      var activeWebSrc = usePluginWeb ? pluginWebUrl : mediaUrl;
+      var usePluginWeb = false;
+      var activeWebSrc = mediaUrl;
       var webFellBack = false;
 
       var settledWeb = false;
@@ -7510,10 +7511,6 @@
         if (destroyed || mountSeq !== state.mediaMountSeq || state.activeIframe !== iframe) {
           disposeWrap(nextWrap);
           return;
-        }
-        if (usePluginWeb && !webFellBack && webPluginOriginKey) {
-          state.alivePluginOrigins[webPluginOriginKey] = true;
-          delete state.deadPluginOrigins[webPluginOriginKey];
         }
         if (!needsWebCrossfade) nextWrap.style.opacity = '';
         commitMount();
@@ -7543,15 +7540,102 @@
         failMount();
       };
 
-      iframe.addEventListener('load', onWebLoaded, { once: true });
-      iframe.addEventListener('error', function () {
-        fallbackOrFailWeb(false);
-      });
-      state.pendingMediaTimer = setTimeout(function () {
-        fallbackOrFailWeb(true);
-      }, 6000);
-      stage.insertBefore(nextWrap, stageAnchor || null);
-      iframe.src = activeWebSrc;
+      var mountWebIframe = function (targetUrl, isPluginTarget) {
+        if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq || state.activeIframe !== iframe) {
+          disposeWrap(nextWrap);
+          return;
+        }
+        usePluginWeb = Boolean(isPluginTarget);
+        activeWebSrc = targetUrl;
+        iframe.addEventListener('load', onWebLoaded, { once: true });
+        iframe.addEventListener('error', function () {
+          fallbackOrFailWeb(false);
+        });
+        clearTimeout(state.pendingMediaTimer);
+        state.pendingMediaTimer = setTimeout(function () {
+          fallbackOrFailWeb(true);
+        }, 6000);
+        if (nextWrap.parentNode !== stage) {
+          stage.insertBefore(nextWrap, stageAnchor || null);
+        }
+        iframe.src = activeWebSrc;
+      };
+
+      // 仅在 plugin:// 源已由 HEAD 探测证实可用时直接挂载；否则先执行与视频路径一致的 350ms HEAD 探测，
+      // 防止宿主拦截/挂起 plugin:// 子帧后仍触发空白 iframe load 导致场景/网页壁纸闪现后消失，并污染 alivePluginOrigins。
+      if (canTryPluginWeb && webPluginOriginKey && state.alivePluginOrigins[webPluginOriginKey]) {
+        mountWebIframe(pluginWebUrl, true);
+        return;
+      }
+      if (canTryPluginWeb && typeof W.fetch === 'function') {
+        var webHeadAc = typeof W.AbortController === 'function' ? new W.AbortController() : null;
+        if (webHeadAc) {
+          if (!nextWrap.__prismAbortControllers) nextWrap.__prismAbortControllers = [];
+          nextWrap.__prismAbortControllers.push(webHeadAc);
+        }
+        var webProbeSettled = false;
+        var webHeadTimedOut = false;
+        var webHeadTimer = setTimeout(function () {
+          webHeadTimedOut = true;
+          try {
+            if (webHeadAc) webHeadAc.abort();
+          } catch (_) {}
+          if (!webProbeSettled) {
+            webProbeSettled = true;
+            if (state.pendingMediaTimer === webHeadTimer) state.pendingMediaTimer = 0;
+            if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq || state.activeIframe !== iframe) {
+              disposeWrap(nextWrap);
+              return;
+            }
+            if (webPluginOriginKey) markPluginOriginDead(webPluginOriginKey, true);
+            mountWebIframe(mediaUrl, false);
+          }
+        }, 350);
+        state.pendingMediaTimer = webHeadTimer;
+
+        W.fetch(pluginWebUrl, webHeadAc ? { method: 'HEAD', signal: webHeadAc.signal } : { method: 'HEAD' })
+          .then(function (res) {
+            if (webProbeSettled) return;
+            webProbeSettled = true;
+            clearTimeout(webHeadTimer);
+            if (state.pendingMediaTimer === webHeadTimer) state.pendingMediaTimer = 0;
+            if (destroyed || !state.skinEnabled || mountSeq !== state.mediaMountSeq || state.activeIframe !== iframe) {
+              disposeWrap(nextWrap);
+              return;
+            }
+            if (res && res.ok) {
+              if (webPluginOriginKey) {
+                state.alivePluginOrigins[webPluginOriginKey] = true;
+                delete state.deadPluginOrigins[webPluginOriginKey];
+              }
+              mountWebIframe(pluginWebUrl, true);
+              return;
+            }
+            if (webPluginOriginKey) markPluginOriginDead(webPluginOriginKey, false);
+            mountWebIframe(mediaUrl, false);
+          })
+          .catch(function () {
+            if (webProbeSettled) return;
+            webProbeSettled = true;
+            clearTimeout(webHeadTimer);
+            if (state.pendingMediaTimer === webHeadTimer) state.pendingMediaTimer = 0;
+            if (
+              destroyed ||
+              !state.skinEnabled ||
+              mountSeq !== state.mediaMountSeq ||
+              state.activeIframe !== iframe ||
+              (!webHeadTimedOut && webHeadAc && webHeadAc.signal && webHeadAc.signal.aborted)
+            ) {
+              disposeWrap(nextWrap);
+              return;
+            }
+            if (webPluginOriginKey) markPluginOriginDead(webPluginOriginKey, webHeadTimedOut);
+            mountWebIframe(mediaUrl, false);
+          });
+        return;
+      }
+
+      mountWebIframe(mediaUrl, false);
     }
   }
 
