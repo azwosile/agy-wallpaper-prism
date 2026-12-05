@@ -27,7 +27,6 @@ import {
   isPluginEnabledInHostConfig,
   listDevToolsActivePorts,
   probeCdpPort,
-  readDevToolsActivePort,
   resolveAntigravityExe,
 } from '../sidecars/prism_studio/cdp-bridge.mjs';
 
@@ -143,10 +142,17 @@ if (cmd === 'status') {
     if (p === probeOrder[0]) cdp = pr;
   }
   const cdpPort = cdp.port || probeOrder[0] || DEFAULT_DEBUG_PORT;
-  const matchedPortFile = portFiles.find((pf) => pf.port === cdpPort) || portFile;
+  const matchedPortFile = cdp.ok ? portFiles.find((pf) => pf.port === cdpPort) || null : null;
   const autostart = live?.autostart || (await inspectNormalShortcuts({ dataDir, port: configuredPort }));
   const launcherKind = autostart.launcherKind || (process.platform === 'linux' ? 'desktop-entry' : process.platform === 'darwin' ? 'macos-app' : 'lnk');
-  const nativeAutoReady = Boolean(cdp.ok && matchedPortFile && !autostart.normalShortcutEnabled);
+  const nativeAutoReady = Boolean(
+    cdp.ok &&
+      matchedPortFile &&
+      cdpPort !== configuredPort &&
+      cdpPort !== 9222 &&
+      !autostart.normalShortcutEnabled &&
+      !autostart.anyShortcutEnabled,
+  );
   const shortcutSummary = nativeAutoReady
     ? `native DevToolsActivePort active (${matchedPortFile.file}) — launcher override optional`
     : autostart.normalShortcutEnabled
@@ -157,11 +163,17 @@ if (cmd === 'status') {
           ? `stock (${autostart.shortcuts.length} found — run enable-autostart for XDG user override)`
           : `stock (${autostart.shortcuts.length} found — run enable-autostart)`;
 
+  const activePortSummary = matchedPortFile
+    ? `${matchedPortFile.port} (${matchedPortFile.file})`
+    : portFile
+      ? `(stale ${portFile.port} in ${portFile.file} — not matched)`
+      : '(no DevToolsActivePort file found)';
+
   console.log(`== ${PLUGIN_ID} v${PLUGIN_VERSION} ==`);
   console.log(`  platform        ${process.platform} (${launcherKind})`);
   console.log(`  host exe        ${resolveAntigravityExe() || '(not found)'}`);
   console.log(`  plugin enabled  ${isPluginEnabledInHostConfig()}`);
-  console.log(`  active port     ${matchedPortFile ? `${matchedPortFile.port} (${matchedPortFile.file})` : '(no DevToolsActivePort file found)'}`);
+  console.log(`  active port     ${activePortSummary}`);
   console.log(`  cdp (${cdpPort})      ${cdp.ok ? `reachable (${cdp.browser})` : `standby (${cdp.error})`}`);
   console.log(`  launcher        ${shortcutSummary}`);
   if (autostart.cliLaunchCommand && !cdp.ok) {

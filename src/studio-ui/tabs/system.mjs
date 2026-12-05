@@ -265,13 +265,26 @@ export function renderSystemTab() {
   const isZh = curLocale() === 'zh';
   const hs = store.hostStatus || {};
   const attached = isHostAttached(hs);
-  const port = hs.cdpPort || hs.port || store.config.debugPort || DEFAULT_DEBUG_PORT;
+  const debugPort = Number(store.config.debugPort || DEFAULT_DEBUG_PORT);
+  const port = Number(hs.port || hs.cdpPort || debugPort);
   const auto = store.autostart;
   const copy = resolveAutostartCopy(auto);
   const normalReady = Boolean(auto.normalShortcutEnabled);
-  const activePortFile = String(hs.activePortFile || auto.activePortFile || '');
+  const activePort = Number(hs.port || auto.activePort || hs.cdpPort || 0);
+  const activePortFile =
+    hs.portSource === 'active-port-file'
+      ? String(hs.activePortFile || auto.activePortFile || '')
+      : '';
+  const nativeDetected = Boolean(hs.nativeActivePortDetected ?? auto.nativeActivePortDetected);
   const nativeAutoConnected = Boolean(
-    attached && !normalReady && (hs.portSource === 'active-port-file' || auto.nativeActivePortDetected || activePortFile),
+    attached &&
+      !normalReady &&
+      !auto.anyShortcutEnabled &&
+      hs.portSource === 'active-port-file' &&
+      nativeDetected &&
+      activePort > 0 &&
+      activePort !== debugPort &&
+      activePort !== 9222,
   );
   const autostartCardOk = normalReady || nativeAutoConnected;
   const showCliLaunchCmd = Boolean(auto.cliLaunchCommand) && (copy.kind === 'macos-app' || copy.kind === 'desktop-entry' || !attached);

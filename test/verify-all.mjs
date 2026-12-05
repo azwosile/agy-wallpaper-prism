@@ -7777,7 +7777,333 @@ async function main() {
     const panelSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'host', 'panel-inject.js'), 'utf8');
     assert.ok(panelSrc.includes("code === 'KeyW'"), 'panel-inject.js missing macOS e.code=KeyW fallback');
 
-    return 'D3(Win/macOS/Linux+mtime+isolation) + Linux XDG .desktop + macOS .app(LSUIElement+icon+safe-rm) + D19(CdpSession.close) + D7(Option+Cmd+W/R+Vim 4x-Esc)';
+    // 6. Phase 3 security, correctness & UI state regression assertions
+    // 6a) ReDoS fix in extractCommandTokenFromExec: 80 backslashes must finish in <5ms
+    const redosUnclosed = `env A="${'\\'.repeat(80)}x`;
+    const redosClosed = `env A="${'\\'.repeat(80)}x" /usr/bin/antigravity %U`;
+    const tRedos0 = performance.now();
+    cdpMod.extractCommandTokenFromExec(redosUnclosed);
+    const extractedCmd = cdpMod.extractCommandTokenFromExec(redosClosed);
+    const redosElapsedMs = performance.now() - tRedos0;
+    assert.equal(extractedCmd, '/usr/bin/antigravity', 'extractCommandTokenFromExec failed after valid env assignment');
+    assert.ok(redosElapsedMs < 5, `extractCommandTokenFromExec ReDoS regression: took ${redosElapsedMs.toFixed(2)}ms (>=5ms)`);
+
+    // 6b) Flatpak `--file-forwarding` (`@@u %U @@` / `@@ %F @@`), apostrophe path & FreeDesktop `%` / newline escaping
+    assert.equal(
+      cdpMod.patchDesktopExecValue('/usr/bin/flatpak run --file-forwarding com.google.antigravity @@u %U @@', 9339),
+      '/usr/bin/flatpak run --file-forwarding com.google.antigravity --remote-debugging-port=9339 @@u %U @@',
+      'Flatpak @@u %U @@ must insert --remote-debugging-port BEFORE @@u',
+    );
+    assert.equal(
+      cdpMod.patchDesktopExecValue('/usr/bin/flatpak run --file-forwarding com.google.antigravity @@ %F @@', 9339),
+      '/usr/bin/flatpak run --file-forwarding com.google.antigravity --remote-debugging-port=9339 @@ %F @@',
+      'Flatpak @@ %F @@ must insert --remote-debugging-port BEFORE @@',
+    );
+    assert.equal(
+      cdpMod.patchDesktopExecValue("/opt/O'Brien/antigravity %U", 9339),
+      "/opt/O'Brien/antigravity --remote-debugging-port=9339 %U",
+      'FreeDesktop Exec= apostrophe must not swallow %U field code',
+    );
+    const escapedDesktop = cdpMod.buildLinuxDesktopEntryContent({
+      exe: '/opt/100%/anti\ngravity',
+      port: 9339,
+    });
+    assert.ok(escapedDesktop.includes('Exec=/opt/100%%/antigravity --remote-debugging-port=9339 %U'), 'formatDesktopExecToken must escape % -> %% and strip newlines');
+
+    // 6c) Linux symlinked .desktop in writable dir is NOT overwritten + fallback preserves existing file + XDG system deduplication
+    const symUserDir = path.join(xplatRoot, 'linux-sym-user');
+    const symSysLocalDir = path.join(xplatRoot, 'linux-sym-sys-local');
+    const symSysUsrDir = path.join(xplatRoot, 'linux-sym-sys-usr');
+    const symDataDir = path.join(xplatRoot, 'linux-sym-data');
+    const symTargetFile = path.join(xplatRoot, 'symlink-target.desktop');
+    const symTargetDir = path.join(xplatRoot, 'symlink-target-dir');
+    fs.mkdirSync(symUserDir, { recursive: true });
+    fs.mkdirSync(symSysLocalDir, { recursive: true });
+    fs.mkdirSync(symSysUsrDir, { recursive: true });
+    fs.mkdirSync(symTargetDir, { recursive: true });
+    fs.writeFileSync(symTargetFile, 'UNTOUCHED_SYMLINK_TARGET\n', 'utf8');
+    fs.writeFileSync(
+      path.join(symSysLocalDir, 'antigravity.desktop'),
+      '[Desktop Entry]\nName=Antigravity\nType=Application\nExec=/usr/local/bin/antigravity %U\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(symSysUsrDir, 'antigravity.desktop'),
+      '[Desktop Entry]\nName=Antigravity\nType=Application\nExec=/usr/bin/antigravity %U\n',
+      'utf8',
+    );
+    const writableSymDesktop = path.join(symUserDir, 'antigravity.desktop');
+    let usedFileSymlink = false;
+    try {
+      fs.symlinkSync(symTargetFile, writableSymDesktop, 'file');
+      usedFileSymlink = true;
+    } catch {
+      fs.symlinkSync(symTargetDir, writableSymDesktop, 'junction');
+    }
+    const symEnableRes = await cdpMod.enableNormalShortcutAutoLoad({
+      port: 9339,
+      searchDirs: [symUserDir],
+      readOnlySearchDirs: [symSysLocalDir, symSysUsrDir],
+      dataDir: symDataDir,
+      platform: 'linux',
+      env: {},
+      homeDir: mockHome,
+    });
+    assert.equal(fs.lstatSync(writableSymDesktop).isSymbolicLink(), true, 'Symlinked .desktop in writable dir must stay untouched');
+    if (usedFileSymlink) {
+      assert.equal(fs.readFileSync(symTargetFile, 'utf8'), 'UNTOUCHED_SYMLINK_TARGET\n', 'Symlink target file MUST NOT be overwritten');
+    }
+    assert.ok(symEnableRes.errors.some((e) => /symbolic link/i.test(e)), 'Expected symlink rejection error when writing .desktop');
+    // XDG system priority deduplication: /usr/local/share/applications must shadow /usr/share/applications
+    const xdgDedupDir = path.join(xplatRoot, 'linux-dedup-user');
+    const xdgDedupData = path.join(xplatRoot, 'linux-dedup-data');
+    fs.mkdirSync(xdgDedupDir, { recursive: true });
+    const dedupBefore = await cdpMod.inspectNormalShortcuts({
+      searchDirs: [xdgDedupDir],
+      readOnlySearchDirs: [symSysLocalDir, symSysUsrDir],
+      dataDir: xdgDedupData,
+      platform: 'linux',
+      env: {},
+      homeDir: mockHome,
+    });
+    assert.equal(dedupBefore.shortcuts.length, 1, 'Read-only system entries with identical basename must be deduplicated in XDG priority order');
+    assert.equal(dedupBefore.shortcuts[0].targetPath, '/usr/local/bin/antigravity');
+    // Fallback (targets.length === 0) must back up pre-existing user file and NOT mark createdByPrism: true
+    const fbUserDir = path.join(xplatRoot, 'linux-fb-user');
+    const fbDataDir = path.join(xplatRoot, 'linux-fb-data');
+    const fbBinPath = path.join(xplatRoot, 'mock-antigravity-bin');
+    fs.mkdirSync(fbUserDir, { recursive: true });
+    fs.writeFileSync(fbBinPath, '#!/bin/sh\n', 'utf8');
+    const fbExistingDesktop = path.join(fbUserDir, 'antigravity.desktop');
+    const fbOriginalContent = '[Desktop Entry]\nName=Antigravity\nType=Application\nNoDisplay=true\nExec=/usr/bin/antigravity %U\n';
+    fs.writeFileSync(fbExistingDesktop, fbOriginalContent, 'utf8');
+    await cdpMod.enableNormalShortcutAutoLoad({
+      port: 9339,
+      searchDirs: [fbUserDir],
+      readOnlySearchDirs: [],
+      dataDir: fbDataDir,
+      platform: 'linux',
+      env: { AGY_EXE: fbBinPath },
+      homeDir: mockHome,
+    });
+    const fbBackup = JSON.parse(fs.readFileSync(path.join(fbDataDir, 'shortcut-backup.json'), 'utf8'));
+    const fbEntry = Object.values(fbBackup.entries)[0];
+    assert.equal(fbEntry?.createdByPrism, false, 'Pre-existing antigravity.desktop must NOT be marked createdByPrism=true');
+    assert.equal(fbEntry?.originalContent, fbOriginalContent, 'Pre-existing antigravity.desktop content must be backed up');
+    await cdpMod.disableNormalShortcutAutoLoad({
+      searchDirs: [fbUserDir],
+      readOnlySearchDirs: [],
+      dataDir: fbDataDir,
+      platform: 'linux',
+      env: { AGY_EXE: fbBinPath },
+      homeDir: mockHome,
+    });
+    assert.equal(fs.existsSync(fbExistingDesktop), true, 'Pre-existing antigravity.desktop must NOT be deleted on disable');
+    assert.equal(fs.readFileSync(fbExistingDesktop, 'utf8'), fbOriginalContent, 'Pre-existing antigravity.desktop must restore cleanly');
+
+    // 6d) inspectMacLauncherApp rejects symlinks, non-.app, and single-marker dirs; writeMacLauncherApp rejects empty / non-.app appPath
+    assert.throws(() => cdpMod.writeMacLauncherApp({ appPath: '' }), /non-empty/i, 'writeMacLauncherApp({ appPath: "" }) must throw');
+    assert.throws(
+      () => cdpMod.writeMacLauncherApp({ appPath: path.join(xplatRoot, 'not-a-bundle') }),
+      /\.app/i,
+      'writeMacLauncherApp non-.app path must throw',
+    );
+    const guardValidApp = path.join(xplatRoot, 'GuardValid.app');
+    cdpMod.writeMacLauncherApp({ appPath: guardValidApp, port: 9339, sourceAppBundle: mockStockMacApp });
+    assert.equal(cdpMod.inspectMacLauncherApp(guardValidApp)?.isPrismManaged, true);
+    const guardSymApp = path.join(xplatRoot, 'GuardSymlink.app');
+    fs.symlinkSync(guardValidApp, guardSymApp, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(cdpMod.inspectMacLauncherApp(guardSymApp), null, 'inspectMacLauncherApp must reject symlinked .app');
+    const guardNonApp = path.join(xplatRoot, 'GuardNotAnApp');
+    fs.mkdirSync(path.join(guardNonApp, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(guardNonApp, 'Contents', 'MacOS', 'launch'), cdpMod.buildMacLauncherScript({ port: 9339 }), 'utf8');
+    fs.writeFileSync(path.join(guardNonApp, 'Contents', 'Info.plist'), cdpMod.buildMacLauncherInfoPlist(), 'utf8');
+    assert.equal(cdpMod.inspectMacLauncherApp(guardNonApp), null, 'inspectMacLauncherApp must reject directories not ending in .app');
+    const guardOnlyScript = path.join(xplatRoot, 'GuardOnlyScript.app');
+    fs.mkdirSync(path.join(guardOnlyScript, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(guardOnlyScript, 'Contents', 'MacOS', 'launch'), cdpMod.buildMacLauncherScript({ port: 9339 }), 'utf8');
+    fs.writeFileSync(path.join(guardOnlyScript, 'Contents', 'Info.plist'), '<plist><dict><string>com.other.app</string></dict></plist>\n', 'utf8');
+    assert.equal(cdpMod.inspectMacLauncherApp(guardOnlyScript), null, 'inspectMacLauncherApp must reject launch-only marker');
+    const guardOnlyPlist = path.join(xplatRoot, 'GuardOnlyPlist.app');
+    fs.mkdirSync(path.join(guardOnlyPlist, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(guardOnlyPlist, 'Contents', 'MacOS', 'launch'), '#!/bin/sh\necho custom\n', 'utf8');
+    fs.writeFileSync(path.join(guardOnlyPlist, 'Contents', 'Info.plist'), cdpMod.buildMacLauncherInfoPlist(), 'utf8');
+    assert.equal(cdpMod.inspectMacLauncherApp(guardOnlyPlist), null, 'inspectMacLauncherApp must reject plist-only marker');
+
+    // 6e) cliLaunchCommand safely single-quotes shell metacharacters ($(...), ")
+    const metaAppDir = path.join(xplatRoot, 'Antigravity $(id).app');
+    const metaLinuxBin = path.join(xplatRoot, 'antigravity $(id)');
+    fs.mkdirSync(metaAppDir, { recursive: true });
+    fs.writeFileSync(metaLinuxBin, '#!/bin/sh\n', 'utf8');
+    const macMetaCmd = cdpMod.getAutostartPlatformMeta({
+      platform: 'darwin',
+      port: 9339,
+      env: { AGY_EXE: path.join(metaAppDir, 'Contents', 'MacOS', 'Antigravity') },
+      homeDir: mockHome,
+    }).cliLaunchCommand;
+    assert.ok(macMetaCmd.includes(`'${metaAppDir}'`), `macOS cliLaunchCommand must single-quote metacharacters: ${macMetaCmd}`);
+    assert.equal(macMetaCmd.includes(`"${metaAppDir}"`), false, 'macOS cliLaunchCommand must not use unsafe double quotes');
+    const linuxMetaCmd = cdpMod.getAutostartPlatformMeta({
+      platform: 'linux',
+      port: 9339,
+      env: { AGY_EXE: metaLinuxBin },
+      homeDir: mockHome,
+    }).cliLaunchCommand;
+    assert.ok(linuxMetaCmd.startsWith(`'${metaLinuxBin}' `), `Linux cliLaunchCommand must single-quote metacharacters: ${linuxMetaCmd}`);
+    const quotedBundleScript = cdpMod.buildMacLauncherScript({
+      appBundle: '/Applications/Antigravity $(id) "quoted"\n.app',
+      port: 9339,
+    });
+    assert.ok(
+      quotedBundleScript.includes(`APP_BUNDLE='/Applications/Antigravity $(id) "quoted".app'`),
+      'POSIX single-quoting must safely wrap $(...) and " while stripping newlines',
+    );
+
+    // 6f & 6g) Stale DevToolsActivePort / configured 9339 does NOT falsely set nativeActivePortDetected or nativeAutoConnected,
+    //          and ingestServerState preserves all 8 top-level refresh-autostart fields
+    const emptySearchDir = path.join(xplatRoot, 'empty-search');
+    const portProfileDir = path.join(xplatRoot, 'port-profile');
+    fs.mkdirSync(emptySearchDir, { recursive: true });
+    fs.mkdirSync(portProfileDir, { recursive: true });
+    fs.writeFileSync(path.join(portProfileDir, 'DevToolsActivePort'), '9339\n/devtools/browser/configured\n', 'utf8');
+    const inspCfgPort = await cdpMod.inspectNormalShortcuts({
+      port: 9339,
+      searchDirs: [emptySearchDir],
+      readOnlySearchDirs: [],
+      dataDir: path.join(xplatRoot, 'port-data-1'),
+      platform: 'linux',
+      env: {},
+      homeDir: mockHome,
+      profileDir: portProfileDir,
+    });
+    assert.equal(inspCfgPort.nativeActivePortDetected, false, 'Configured port 9339 in DevToolsActivePort must NOT set nativeActivePortDetected');
+    fs.writeFileSync(path.join(portProfileDir, 'DevToolsActivePort'), '54321\n/devtools/browser/ephemeral\n', 'utf8');
+    const inspEphPort = await cdpMod.inspectNormalShortcuts({
+      port: 9339,
+      searchDirs: [emptySearchDir],
+      readOnlySearchDirs: [],
+      dataDir: path.join(xplatRoot, 'port-data-2'),
+      platform: 'linux',
+      env: {},
+      homeDir: mockHome,
+      profileDir: portProfileDir,
+    });
+    assert.equal(inspEphPort.nativeActivePortDetected, true, 'Genuine ephemeral port 54321 should set nativeActivePortDetected');
+
+    const studioStateMod = await import(pathToFileURL(path.join(REPO_ROOT, 'src', 'studio-ui', 'state.mjs')).href);
+    const studioSystemMod = await import(pathToFileURL(path.join(REPO_ROOT, 'src', 'studio-ui', 'tabs', 'system.mjs')).href);
+    const savedHostStatus = { ...studioStateMod.store.hostStatus };
+    const savedAutostart = { ...studioStateMod.store.autostart };
+    try {
+      // (g) All 8 top-level fields from GET /api/host/autostart?refresh=1 must update store.autostart
+      studioStateMod.ingestServerState({
+        ok: true,
+        supported: false,
+        platform: 'darwin',
+        launcherKind: 'macos-app',
+        inPlaceNormalIconSupported: false,
+        cliLaunchCommand: "open -a 'Antigravity' --args --remote-debugging-port=9444",
+        activePortFile: '/tmp/DevToolsActivePort',
+        activePort: 55123,
+        nativeActivePortDetected: true,
+        normalShortcutEnabled: false,
+        anyShortcutEnabled: false,
+        shortcuts: [],
+        patchedShortcuts: [],
+      });
+      assert.equal(studioStateMod.store.autostart.supported, false);
+      assert.equal(studioStateMod.store.autostart.platform, 'darwin');
+      assert.equal(studioStateMod.store.autostart.launcherKind, 'macos-app');
+      assert.equal(studioStateMod.store.autostart.inPlaceNormalIconSupported, false);
+      assert.equal(studioStateMod.store.autostart.cliLaunchCommand, "open -a 'Antigravity' --args --remote-debugging-port=9444");
+      assert.equal(studioStateMod.store.autostart.activePortFile, '/tmp/DevToolsActivePort');
+      assert.equal(studioStateMod.store.autostart.activePort, 55123);
+      assert.equal(studioStateMod.store.autostart.nativeActivePortDetected, true);
+
+      // (f1) Stale DevToolsActivePort while connected via configured-port 9339 must NOT render NATIVE CDP READY
+      studioStateMod.ingestServerState({
+        config: { debugPort: 9339 },
+        hostStatus: {
+          phase: 'attached',
+          cdpReachable: true,
+          attachedTargets: ['ws://127.0.0.1:9339/devtools/page/1'],
+          port: 9339,
+          portSource: 'configured-port',
+          activePortFile: '',
+          nativeActivePortDetected: false,
+        },
+        autostart: {
+          supported: true,
+          platform: 'linux',
+          launcherKind: 'desktop-entry',
+          normalShortcutEnabled: false,
+          anyShortcutEnabled: false,
+          activePortFile: '/stale/DevToolsActivePort',
+          activePort: 54321,
+          nativeActivePortDetected: true,
+        },
+      });
+      const htmlStale = studioSystemMod.renderSystemTab();
+      assert.equal(htmlStale.includes('NATIVE CDP READY'), false, 'Stale DevToolsActivePort must NOT falsely show NATIVE CDP READY');
+      assert.ok(htmlStale.includes('PENDING'), 'Expected PENDING badge on configured-port without autostart');
+
+      // (f2) Manual --remote-debugging-port=9339 matching configured debugPort must NOT render NATIVE CDP READY
+      studioStateMod.ingestServerState({
+        config: { debugPort: 9339 },
+        hostStatus: {
+          phase: 'attached',
+          cdpReachable: true,
+          attachedTargets: ['ws://127.0.0.1:9339/devtools/page/1'],
+          port: 9339,
+          portSource: 'active-port-file',
+          activePortFile: '/cfg/DevToolsActivePort',
+          nativeActivePortDetected: false,
+        },
+        autostart: {
+          supported: true,
+          platform: 'linux',
+          launcherKind: 'desktop-entry',
+          normalShortcutEnabled: false,
+          anyShortcutEnabled: false,
+          activePortFile: '/cfg/DevToolsActivePort',
+          activePort: 9339,
+          nativeActivePortDetected: false,
+        },
+      });
+      const htmlCfg9339 = studioSystemMod.renderSystemTab();
+      assert.equal(htmlCfg9339.includes('NATIVE CDP READY'), false, 'Configured port 9339 must NOT falsely show NATIVE CDP READY');
+
+      // (f3) Genuine native ephemeral port 54321 SHOULD render NATIVE CDP READY
+      studioStateMod.ingestServerState({
+        config: { debugPort: 9339 },
+        hostStatus: {
+          phase: 'attached',
+          cdpReachable: true,
+          attachedTargets: ['ws://127.0.0.1:54321/devtools/page/1'],
+          port: 54321,
+          portSource: 'active-port-file',
+          activePortFile: '/native/DevToolsActivePort',
+          nativeActivePortDetected: true,
+        },
+        autostart: {
+          supported: true,
+          platform: 'linux',
+          launcherKind: 'desktop-entry',
+          normalShortcutEnabled: false,
+          anyShortcutEnabled: false,
+          activePortFile: '/native/DevToolsActivePort',
+          activePort: 54321,
+          nativeActivePortDetected: true,
+        },
+      });
+      const htmlNative = studioSystemMod.renderSystemTab();
+      assert.ok(htmlNative.includes('NATIVE CDP READY'), 'Genuine native ephemeral port 54321 must render NATIVE CDP READY');
+    } finally {
+      Object.assign(studioStateMod.store.hostStatus, savedHostStatus);
+      Object.assign(studioStateMod.store.autostart, savedAutostart);
+    }
+
+    return `D3(Win/macOS/Linux+mtime+isolation) + Linux XDG .desktop(Flatpak @@u+symlink+dedup+fallback) + macOS .app(LSUIElement+icon+safe-rm) + D19(CdpSession.close) + D7(Option+Cmd+W/R+Vim 4x-Esc) + ReDoS(${redosElapsedMs.toFixed(2)}ms) + UI(8-field refresh+nativeAutoConnected)`;
   });
 
   // =========================================================================

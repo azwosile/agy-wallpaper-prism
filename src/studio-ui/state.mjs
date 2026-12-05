@@ -1490,33 +1490,36 @@ export function ingestServerState(payload, { forceConfig = false } = {}) {
 
   const autoSrc = (s.autostart && typeof s.autostart === 'object' ? s.autostart : null) || {};
   const hsSrc = (s.hostStatus && typeof s.hostStatus === 'object' ? s.hostStatus : null) || {};
-  if ('supported' in autoSrc || 'supported' in hsSrc) {
-    store.autostart.supported = (autoSrc.supported ?? hsSrc.supported) !== false;
+  if ('supported' in autoSrc || 'supported' in s || 'supported' in hsSrc) {
+    store.autostart.supported = (autoSrc.supported ?? s.supported ?? hsSrc.supported) !== false;
   }
-  if (typeof (autoSrc.platform || hsSrc.platform) === 'string' && (autoSrc.platform || hsSrc.platform)) {
-    store.autostart.platform = String(autoSrc.platform || hsSrc.platform);
+  const plat = autoSrc.platform ?? s.platform ?? hsSrc.platform;
+  if (typeof plat === 'string' && plat) {
+    store.autostart.platform = String(plat);
   }
-  if (typeof (autoSrc.launcherKind || hsSrc.launcherKind) === 'string' && (autoSrc.launcherKind || hsSrc.launcherKind)) {
-    store.autostart.launcherKind = String(autoSrc.launcherKind || hsSrc.launcherKind);
+  const lKind = autoSrc.launcherKind ?? s.launcherKind ?? hsSrc.launcherKind;
+  if (typeof lKind === 'string' && lKind) {
+    store.autostart.launcherKind = String(lKind);
   }
-  if ('inPlaceNormalIconSupported' in autoSrc || 'inPlaceNormalIconSupported' in hsSrc) {
+  if ('inPlaceNormalIconSupported' in autoSrc || 'inPlaceNormalIconSupported' in s || 'inPlaceNormalIconSupported' in hsSrc) {
     store.autostart.inPlaceNormalIconSupported = Boolean(
-      autoSrc.inPlaceNormalIconSupported ?? hsSrc.inPlaceNormalIconSupported,
+      autoSrc.inPlaceNormalIconSupported ?? s.inPlaceNormalIconSupported ?? hsSrc.inPlaceNormalIconSupported,
     );
   }
-  if (typeof (autoSrc.cliLaunchCommand || hsSrc.cliLaunchCommand) === 'string') {
-    const cmd = String(autoSrc.cliLaunchCommand || hsSrc.cliLaunchCommand || '');
-    if (cmd) store.autostart.cliLaunchCommand = cmd;
+  const cliCmd = autoSrc.cliLaunchCommand ?? s.cliLaunchCommand ?? hsSrc.cliLaunchCommand;
+  if (typeof cliCmd === 'string' && cliCmd) {
+    store.autostart.cliLaunchCommand = cliCmd;
   }
-  if ('activePortFile' in autoSrc || 'activePortFile' in hsSrc) {
-    store.autostart.activePortFile = String(hsSrc.activePortFile || autoSrc.activePortFile || '');
+  if ('activePortFile' in hsSrc || 'activePortFile' in autoSrc || 'activePortFile' in s) {
+    store.autostart.activePortFile = String(hsSrc.activePortFile ?? autoSrc.activePortFile ?? s.activePortFile ?? '');
   }
-  if ('activePort' in autoSrc) {
-    store.autostart.activePort = autoSrc.activePort ? Number(autoSrc.activePort) : null;
+  if ('activePort' in autoSrc || 'activePort' in s || 'activePort' in hsSrc) {
+    const rawActivePort = autoSrc.activePort ?? s.activePort ?? hsSrc.activePort;
+    store.autostart.activePort = rawActivePort ? Number(rawActivePort) : null;
   }
-  if ('nativeActivePortDetected' in autoSrc || 'nativeActivePortDetected' in hsSrc || hsSrc.portSource === 'active-port-file') {
+  if ('nativeActivePortDetected' in hsSrc || 'nativeActivePortDetected' in autoSrc || 'nativeActivePortDetected' in s) {
     store.autostart.nativeActivePortDetected = Boolean(
-      autoSrc.nativeActivePortDetected || hsSrc.nativeActivePortDetected || hsSrc.portSource === 'active-port-file',
+      hsSrc.nativeActivePortDetected ?? autoSrc.nativeActivePortDetected ?? s.nativeActivePortDetected,
     );
   }
   if ('normalShortcutEnabled' in s || 'normalShortcutEnabled' in autoSrc || 'normalShortcutEnabled' in hsSrc) {

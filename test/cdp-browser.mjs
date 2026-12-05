@@ -32,7 +32,10 @@ const LINUX_BROWSERS = [
 export function findBrowserExecutable() {
   for (const envKey of ['PRISM_TEST_BROWSER', 'CHROME_PATH', 'CHROMIUM_PATH']) {
     const p = String(process.env[envKey] || '').trim();
-    if (p && fs.existsSync(p)) return p;
+    if (!p) continue;
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+    } catch { /* ignore */ }
   }
   const candidates =
     process.platform === 'win32'

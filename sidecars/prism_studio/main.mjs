@@ -1100,6 +1100,21 @@ export async function createPrismStudioServer(options = {}) {
     return prevSessionId;
   };
 
+  let cachedPlatformMeta = null;
+  let cachedPlatformMetaPort = 0;
+  let cachedPlatformMetaAt = 0;
+  const getCachedPlatformMeta = (port) => {
+    const safePort = Number(port || DEFAULT_DEBUG_PORT);
+    const now = Date.now();
+    if (cachedPlatformMeta && cachedPlatformMetaPort === safePort && now - cachedPlatformMetaAt < 30_000) {
+      return cachedPlatformMeta;
+    }
+    cachedPlatformMeta = getAutostartPlatformMeta({ port: safePort });
+    cachedPlatformMetaPort = safePort;
+    cachedPlatformMetaAt = now;
+    return cachedPlatformMeta;
+  };
+
   const buildCanonicalState = async ({ includeAutostart = true } = {}) => {
     let config;
     let activeItem = null;
@@ -1131,23 +1146,28 @@ export async function createPrismStudioServer(options = {}) {
       mediaOrigin = typeof engine.getMediaOrigin === 'function' ? engine.getMediaOrigin() : '';
     }
 
-    const fallbackPlatformMeta = getAutostartPlatformMeta({ port: config.debugPort || DEFAULT_DEBUG_PORT });
+    const configuredDebugPort = Number(config.debugPort || DEFAULT_DEBUG_PORT);
+    let fallbackPlatformMeta = null;
+    const ensurePlatformMeta = () => {
+      if (!fallbackPlatformMeta) fallbackPlatformMeta = getCachedPlatformMeta(configuredDebugPort);
+      return fallbackPlatformMeta;
+    };
     const autostart =
       options.inspectShortcuts === false || !includeAutostart
         ? cachedAutostart || {
-            ...fallbackPlatformMeta,
+            ...ensurePlatformMeta(),
             activePortFile: '',
             activePort: null,
             nativeActivePortDetected: false,
             normalShortcutEnabled: false,
             anyShortcutEnabled: false,
-            port: config.debugPort || DEFAULT_DEBUG_PORT,
+            port: configuredDebugPort,
             sidecarAutoStartsOnBoot: true,
             autoRestoreLastSettings: true,
             shortcuts: [],
             patchedShortcuts: [],
           }
-        : await getAutostartStatus({ force: false, port: config.debugPort || DEFAULT_DEBUG_PORT });
+        : await getAutostartStatus({ force: false, port: configuredDebugPort });
 
     const canary = cdpBridge ? cdpBridge.getCanary() : canaryController.getStatus();
     const startupMode = config.startupMode || 'gentle-auto';
@@ -1163,7 +1183,7 @@ export async function createPrismStudioServer(options = {}) {
       : {
           phase: canary.state === 'tripped' ? 'tripped' : startupMode === 'manual' && !sessionAwake ? 'manual-standby' : 'standby',
           cdpReachable: false,
-          port: config.debugPort || DEFAULT_DEBUG_PORT,
+          port: configuredDebugPort,
           platform: process.platform,
           activePortFile: '',
           portSource: '',
@@ -1174,15 +1194,27 @@ export async function createPrismStudioServer(options = {}) {
           attachedCount: 0,
           version: PLUGIN_VERSION,
         };
+    const livePort = Number(baseHostStatus.port || 0);
+    const matchedActivePortFile =
+      baseHostStatus.cdpReachable && baseHostStatus.portSource === 'active-port-file'
+        ? String(baseHostStatus.activePortFile || '')
+        : '';
+    const liveNativeEphemeral = Boolean(
+      matchedActivePortFile &&
+        livePort > 0 &&
+        livePort !== 9222 &&
+        livePort !== configuredDebugPort &&
+        !autostart.anyShortcutEnabled,
+    );
     const hostStatus = {
       ...baseHostStatus,
       platform: baseHostStatus.platform || autostart.platform || process.platform,
       supported: autostart.supported !== false,
-      launcherKind: autostart.launcherKind || fallbackPlatformMeta.launcherKind,
-      inPlaceNormalIconSupported: autostart.inPlaceNormalIconSupported ?? fallbackPlatformMeta.inPlaceNormalIconSupported,
-      cliLaunchCommand: autostart.cliLaunchCommand || fallbackPlatformMeta.cliLaunchCommand,
-      activePortFile: baseHostStatus.activePortFile || autostart.activePortFile || '',
-      nativeActivePortDetected: Boolean(autostart.nativeActivePortDetected || baseHostStatus.portSource === 'active-port-file'),
+      launcherKind: autostart.launcherKind || ensurePlatformMeta().launcherKind,
+      inPlaceNormalIconSupported: autostart.inPlaceNormalIconSupported ?? ensurePlatformMeta().inPlaceNormalIconSupported,
+      cliLaunchCommand: autostart.cliLaunchCommand || ensurePlatformMeta().cliLaunchCommand,
+      activePortFile: matchedActivePortFile,
+      nativeActivePortDetected: liveNativeEphemeral,
       canary,
       sessionAwake,
       startupMode,

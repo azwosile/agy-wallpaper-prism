@@ -3530,7 +3530,16 @@ function bootPrismStudioApp() {
             const res = await apiJson('/api/host/autostart', { method: 'POST', body: { enabled, port } });
             ingestServerState(res);
             store.autostart.busy = false;
-            showToast(tr(enabled ? 'host.autostartEnabledToast' : 'host.autostartDisabledToast'), enabled ? 'ok' : 'info', 5200);
+            if (res && res.ok === false) {
+              const firstErr =
+                (Array.isArray(res.autostart?.errors) && res.autostart.errors[0]) ||
+                (Array.isArray(res.errors) && res.errors[0]) ||
+                res.error ||
+                'Autostart update failed';
+              showToast(String(firstErr), 'danger', 6000);
+            } else {
+              showToast(tr(enabled ? 'host.autostartEnabledToast' : 'host.autostartDisabledToast'), enabled ? 'ok' : 'info', 5200);
+            }
             renderActiveSurface();
           } catch (err) {
             store.autostart.busy = false;
@@ -3567,20 +3576,33 @@ function bootPrismStudioApp() {
         case 'copy-launch-cmd': {
           const cmd = String(store.autostart.cliLaunchCommand || '').trim();
           if (!cmd) break;
-          try {
-            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          let copied = false;
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            try {
               await navigator.clipboard.writeText(cmd);
-            } else {
-              const ta = document.createElement('textarea');
+              copied = true;
+            } catch {
+              copied = false;
+            }
+          }
+          if (!copied) {
+            const ta = document.createElement('textarea');
+            try {
               ta.value = cmd;
-              ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+              ta.setAttribute('readonly', '');
+              ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;pointer-events:none';
               document.body.appendChild(ta);
               ta.select();
-              document.execCommand('copy');
+              copied = Boolean(typeof document.execCommand === 'function' && document.execCommand('copy'));
+            } catch {
+              copied = false;
+            } finally {
               ta.remove();
             }
+          }
+          if (copied) {
             showToast(tr('host.copyLaunchCmdToast'), 'ok', 2800);
-          } catch {
+          } else {
             showToast(cmd, 'info', 4500);
           }
           break;

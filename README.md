@@ -120,7 +120,7 @@ agy-wallpaper-prism/
 ├── skills/wallpaper-prism/SKILL.md # Agent 按需调度与安全 CLI 指南 (v2.4.2)
 ├── .github/workflows/release.yml   # GitHub Actions 自动化验证与三产物发布流
 ├── src/
-│   ├── shared/                     # 12 区域统一 Schema、5 种玻璃风格、5 套光学预设与 498 键中英字典
+│   ├── shared/                     # 12 区域统一 Schema、5 种玻璃风格、5 套光学预设与 516 键中英字典
 │   ├── engine/                     # Steam/WE 扫描、MP4 虚拟快启、PKGV/LZ4/DXT 高清解析、206+/mse-fmp4/、安全自更新
 │   ├── host/                       # 宿主皮肤微核、4K60 MSE 引擎、Quick Prism 浮窗及 12 区域拾取器 (inspector-inject.js)
 │   └── studio-ui/                  # L0–L6 无环图模块化 Studio UI、窄屏统一滚动与双形态可视化编辑器
@@ -300,7 +300,7 @@ agy-wallpaper-prism/
 ├── skills/wallpaper-prism/SKILL.md # Agent navigation & safe CLI skill (v2.4.2)
 ├── .github/workflows/release.yml   # Automated CI verification & 3-artifact GitHub Release workflow
 ├── src/
-│   ├── shared/                     # 12-region schema, 5 glass styles, 5 scene presets & 498-key zh/en i18n
+│   ├── shared/                     # 12-region schema, 5 glass styles, 5 scene presets & 516-key zh/en i18n
 │   ├── engine/                     # Steam/WE scanner, MP4 faststart VFS, PKGV/LZ4/DXT HD extractor, 206+/mse-fmp4/, updater
 │   ├── host/                       # Skin microkernel, 4K60 MSE engine, Quick Prism popover & 12-region picker (inspector-inject.js)
 │   └── studio-ui/                  # Acyclic L0–L6 Studio UI, narrow <840px unified scroll & Dual-Form Visual Editor
