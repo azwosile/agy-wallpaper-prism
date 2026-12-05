@@ -2507,12 +2507,14 @@ ${leftSbScope} :is([data-sidebar-section-drop-id], [data-index][style*="sticky"]
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   border-radius: var(--prism-r-ctl) !important;
+  padding-bottom: 4px !important;
+  box-sizing: border-box !important;
 }
 ${leftSbScope} :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card]))::before,
 .sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))::before {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: -1px 0 4px 0;
   z-index: -1;
   border-radius: var(--prism-r-ctl) !important;
   pointer-events: none;
