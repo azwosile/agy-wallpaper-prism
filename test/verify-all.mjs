@@ -3411,6 +3411,8 @@ async function main() {
 
         // Verify clicking a wallpaper card or toggling favorites on an unexpanded grid (shownCount === PAGE_SIZE)
         // updates selection in place and preserves scrollTop instead of snapping back to the top.
+        const popEl = mockDoc.getElementById('agy-prism-popover');
+        assert.ok(popEl, 'panel-inject.js missing #agy-prism-popover root');
         const unexpandedItems = Array.from({ length: 110 }, (_, idx) => ({
           id: `panel-scroll-${idx}`,
           title: `Scroll Wall ${idx}`,
@@ -3423,22 +3425,53 @@ async function main() {
           activeItem: unexpandedItems[0],
           items: unexpandedItems,
         });
-        const popBody = mockDoc.getElementById('agy-prism-popover')?.querySelector('.pp-body');
+        const popBody = popEl.querySelector('.pp-body');
         assert.ok(popBody, 'panel-inject.js missing .pp-body scroll container');
-        const cardsBeforeClick = mockDoc.getElementById('agy-prism-popover')?.querySelectorAll('.pp-card') || [];
+        const cardsBeforeClick = popEl.querySelectorAll('.pp-card');
         assert.equal(cardsBeforeClick.length, 90, 'Unexpanded grid should show PAGE_SIZE (90) cards');
+        assert.equal(popEl.querySelectorAll('.pp-cur').length, 1, 'Expected exactly 1 .pp-cur active badge on initial render');
+        assert.equal(cardsBeforeClick[0].querySelectorAll('.pp-cur').length, 1, 'Initial active card must carry 1 .pp-cur badge');
+        assert.equal(cardsBeforeClick[10].querySelectorAll('.pp-cur').length, 0, 'Inactive card must carry 0 .pp-cur badges');
         popBody.scrollTop = 260;
         const targetCard = cardsBeforeClick[10];
         targetCard.click();
-        const cardsAfterClick = mockDoc.getElementById('agy-prism-popover')?.querySelectorAll('.pp-card') || [];
+        await Promise.resolve();
+        await Promise.resolve();
+        const cardsAfterClick = popEl.querySelectorAll('.pp-card');
         assert.equal(cardsAfterClick[10], targetCard, 'Selecting a wallpaper must update card state in place without tearing down the grid');
         assert.equal(targetCard.getAttribute('aria-current'), 'true', 'Clicked wallpaper card must become aria-current="true"');
         assert.equal(cardsAfterClick[0].getAttribute('aria-current'), 'false', 'Previous wallpaper card must clear aria-current');
+        assert.equal(popEl.querySelectorAll('.pp-cur').length, 1, 'Expected exactly 1 .pp-cur badge after in-place card click (zero duplicates)');
+        assert.equal(targetCard.querySelectorAll('.pp-cur').length, 1, 'Active card must carry 1 .pp-cur badge after click');
+        assert.equal(cardsAfterClick[0].querySelectorAll('.pp-cur').length, 0, 'Deactivated card must carry 0 .pp-cur badges after click');
         assert.equal(popBody.scrollTop, 260, 'Clicking a wallpaper on an unexpanded list must not reset scrollTop to 0');
 
+        // Verify skinEnabled false -> true toggles .pp-cur in place without DOM churn or duplicate badges
+        panel.syncState({
+          skinEnabled: false,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: unexpandedItems[10],
+          items: unexpandedItems,
+        });
+        assert.equal(popEl.querySelectorAll('.pp-card')[10], targetCard, 'skinEnabled:false must update active card in place');
+        assert.equal(popEl.querySelectorAll('.pp-cur').length, 0, 'skinEnabled:false must clear all .pp-cur badges');
+        assert.equal(targetCard.getAttribute('aria-current'), 'false', 'skinEnabled:false must set aria-current="false"');
+        assert.equal(popBody.scrollTop, 260, 'skinEnabled:false must preserve scrollTop');
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: unexpandedItems[10],
+          items: unexpandedItems,
+        });
+        assert.equal(popEl.querySelectorAll('.pp-card')[10], targetCard, 'skinEnabled:true must restore active card in place');
+        assert.equal(popEl.querySelectorAll('.pp-cur').length, 1, 'skinEnabled:true must restore exactly 1 .pp-cur badge');
+        assert.equal(targetCard.querySelectorAll('.pp-cur').length, 1, 'Restored active card must carry 1 .pp-cur badge');
+        assert.equal(targetCard.getAttribute('aria-current'), 'true', 'skinEnabled:true must restore aria-current="true"');
+        assert.equal(popBody.scrollTop, 260, 'skinEnabled:true must preserve scrollTop');
+
         // Structural rebuild (e.g. toggling favorites) on an unexpanded list must also preserve scrollTop
-        const origRemoveChild = mockDoc.getElementById('agy-prism-popover')?.querySelector('.pp-grid')?.removeChild;
-        const gridEl = mockDoc.getElementById('agy-prism-popover')?.querySelector('.pp-grid');
+        const gridEl = popEl.querySelector('.pp-grid');
+        const origRemoveChild = gridEl?.removeChild;
         if (gridEl && typeof origRemoveChild === 'function') {
           gridEl.removeChild = function (c) {
             popBody.scrollTop = 0; // simulate real browser scroll collapse when grid empties
@@ -3453,6 +3486,203 @@ async function main() {
         });
         assert.equal(popBody.scrollTop, 260, 'Full library grid rebuild on an unexpanded list must still restore prevScrollTop');
 
+        // 1) close() while on a non-library tab (optics) -> open() -> switch back to library must re-observe all thumbnails
+        const optTabBtn = popEl.querySelectorAll('.pp-tab').find((b) => b.getAttribute('data-tab') === 'optics');
+        assert.ok(optTabBtn, 'panel-inject.js missing optics .pp-tab button');
+        const reobsItems = Array.from({ length: 5 }, (_, idx) => ({
+          id: `reobs-${idx}`,
+          title: `Reobs Wall ${idx}`,
+          kind: 'image',
+          source: 'local',
+          thumbUrl: `http://127.0.0.1:49152/preview/reobs-${idx}/thumb.png`,
+        }));
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: reobsItems[0],
+          items: reobsItems,
+        });
+        assert.equal(ioObserved.length, reobsItems.length, 'Expected thumbIo to observe all library thumbnails before tab switch');
+        optTabBtn.click();
+        panel.close();
+        assert.equal(ioObserved.length, 0, 'close() must disconnect thumbIo targets');
+        panel.open();
+        libTabBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(
+          ioObserved.length,
+          reobsItems.length,
+          `Reopening after close() on non-library tab must re-observe all ${reobsItems.length} thumbnails (got ${ioObserved.length})`,
+        );
+
+        // 2) Windows special-character IDs and numeric IDs must update in place cleanly without selector errors or DOM churn
+        const winSpecialId1 = 'C:\\Wallpapers\\Pack [1]\\"q"\'2';
+        const winSpecialId2 = 'D:\\Themes\\Neon (2026)\\[a=1]\\\'q\'"3';
+        const specialItems = [
+          { id: winSpecialId1, title: 'Win Path 1', kind: 'image', source: 'local' },
+          { id: winSpecialId2, title: 'Win Path 2', kind: 'image', source: 'local' },
+          { id: 101, title: 'Numeric 101', kind: 'image', source: 'local' },
+          { id: 102, title: 'Numeric 102', kind: 'image', source: 'local' },
+        ];
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: specialItems[0],
+          items: specialItems,
+        });
+        const specialCardsBefore = popEl.querySelectorAll('.pp-card');
+        assert.equal(specialCardsBefore.length, 4);
+        assert.equal(specialCardsBefore[0].getAttribute('aria-current'), 'true');
+        assert.equal(specialCardsBefore[0].querySelectorAll('.pp-cur').length, 1);
+        popBody.scrollTop = 180;
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: specialItems[1],
+          items: specialItems,
+        });
+        const specialCardsAfterWin = popEl.querySelectorAll('.pp-card');
+        assert.equal(specialCardsAfterWin[0], specialCardsBefore[0], 'Windows special-char ID switch must update in place without DOM churn');
+        assert.equal(specialCardsAfterWin[1], specialCardsBefore[1], 'Windows special-char target card must stay the same DOM node');
+        assert.equal(specialCardsAfterWin[0].getAttribute('aria-current'), 'false');
+        assert.equal(specialCardsAfterWin[1].getAttribute('aria-current'), 'true');
+        assert.equal(specialCardsAfterWin[0].querySelectorAll('.pp-cur').length, 0);
+        assert.equal(specialCardsAfterWin[1].querySelectorAll('.pp-cur').length, 1);
+        assert.equal(popEl.querySelectorAll('.pp-cur').length, 1);
+        assert.equal(popBody.scrollTop, 180, 'Windows special-char ID in-place switch must preserve scrollTop');
+
+        // Also click a Windows special-char card directly (verifying click + RPC round-trip)
+        specialCardsAfterWin[0].click();
+        await Promise.resolve();
+        await Promise.resolve();
+        const specialCardsAfterWinClick = popEl.querySelectorAll('.pp-card');
+        assert.equal(specialCardsAfterWinClick[0], specialCardsBefore[0], 'Clicking Windows special-char card must update in place');
+        assert.equal(specialCardsAfterWinClick[0].getAttribute('aria-current'), 'true');
+        assert.equal(specialCardsAfterWinClick[1].getAttribute('aria-current'), 'false');
+        assert.equal(specialCardsAfterWinClick[0].querySelectorAll('.pp-cur').length, 1);
+        assert.equal(popEl.querySelectorAll('.pp-cur').length, 1);
+        assert.equal(popBody.scrollTop, 180, 'Clicking Windows special-char card must preserve scrollTop');
+
+        // Numeric activeId normalization parity (full render & in-place update)
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: specialItems[2],
+          items: specialItems,
+        });
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: specialItems[3],
+          items: specialItems,
+        });
+        const specialCardsAfterNum = popEl.querySelectorAll('.pp-card');
+        assert.equal(specialCardsAfterNum[3], specialCardsBefore[3], 'Numeric ID switch must update in place');
+        assert.equal(specialCardsAfterNum[2].getAttribute('aria-current'), 'false');
+        assert.equal(specialCardsAfterNum[3].getAttribute('aria-current'), 'true');
+        assert.equal(specialCardsAfterNum[3].querySelectorAll('.pp-cur').length, 1);
+        assert.equal(popEl.querySelectorAll('.pp-cur').length, 1);
+
+        // 3) Middle-item title / thumbUrl mutation alongside active switch must invalidate structSig and rebuild with fresh metadata
+        const midItemsV1 = [
+          { id: 'mid-0', title: 'First Wall', kind: 'image', source: 'local', thumbUrl: 'http://127.0.0.1:49152/preview/mid-0/v1.png' },
+          { id: 'mid-1', title: 'Original Mid Title', kind: 'image', source: 'local', thumbUrl: 'http://127.0.0.1:49152/preview/mid-1/v1.png' },
+          { id: 'mid-2', title: 'Last Wall', kind: 'image', source: 'local', thumbUrl: 'http://127.0.0.1:49152/preview/mid-2/v1.png' },
+        ];
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: midItemsV1[0],
+          items: midItemsV1,
+        });
+        const midCardBefore = popEl.querySelectorAll('.pp-card')[1];
+        assert.equal(midCardBefore.querySelector('.pp-ctitle')?.textContent, 'Original Mid Title');
+        const midItemsV2 = [
+          midItemsV1[0],
+          { id: 'mid-1', title: 'Renamed Mid Title', kind: 'image', source: 'local', thumbUrl: 'http://127.0.0.1:49153/preview/mid-1/v2.png' },
+          midItemsV1[2],
+        ];
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: midItemsV2[1],
+          items: midItemsV2,
+        });
+        const midCardAfter = popEl.querySelectorAll('.pp-card')[1];
+        assert.notEqual(midCardAfter, midCardBefore, 'Middle-item metadata mutation must invalidate structSig and rebuild cards');
+        assert.equal(midCardAfter.querySelector('.pp-ctitle')?.textContent, 'Renamed Mid Title', 'Rebuilt card must display updated middle-item title');
+        const midImgAfter = midCardAfter.querySelector('img');
+        assert.equal(
+          midImgAfter?.dataset?.prismThumbUrl || midImgAfter?.getAttribute('data-prism-thumb-url'),
+          'http://127.0.0.1:49153/preview/mid-1/v2.png',
+          'Rebuilt card must bind updated middle-item thumbUrl',
+        );
+        assert.equal(midCardAfter.getAttribute('aria-current'), 'true', 'Rebuilt middle card must reflect new activeItem');
+        assert.equal(midCardAfter.querySelectorAll('.pp-cur').length, 1, 'Rebuilt middle card must carry 1 .pp-cur badge');
+
+        // Middle-item reorder (same length, same firstId and lastId) must also invalidate structSig
+        const reorderV1 = [
+          { id: 'ord-0', title: 'Ord 0', kind: 'image', source: 'local' },
+          { id: 'ord-1', title: 'Ord 1', kind: 'image', source: 'local' },
+          { id: 'ord-2', title: 'Ord 2', kind: 'image', source: 'local' },
+          { id: 'ord-3', title: 'Ord 3', kind: 'image', source: 'local' },
+        ];
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: reorderV1[0],
+          items: reorderV1,
+        });
+        const reorderV2 = [reorderV1[0], reorderV1[2], reorderV1[1], reorderV1[3]];
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: reorderV2[1],
+          items: reorderV2,
+        });
+        const reorderedCards = popEl.querySelectorAll('.pp-card');
+        assert.deepEqual(
+          reorderedCards.map((c) => c.getAttribute('data-wid')),
+          ['ord-0', 'ord-2', 'ord-1', 'ord-3'],
+          'Middle-item reorder must invalidate structSig and rebuild cards in new order',
+        );
+        assert.equal(reorderedCards[1].getAttribute('aria-current'), 'true');
+        assert.equal(reorderedCards[1].querySelectorAll('.pp-cur').length, 1);
+
+        // 4) Filter chip click and search input must reset els.body.scrollTop to 0
+        panel.syncState({
+          skinEnabled: true,
+          config: { libraryAnimatedThumbs: 'hover', favorites: [] },
+          activeItem: unexpandedItems[0],
+          items: unexpandedItems,
+        });
+        const localChipBtn = popEl.querySelectorAll('.pp-chip').find((b) => b.getAttribute('data-testid') === 'prism-local-chip');
+        assert.ok(localChipBtn, 'panel-inject.js missing local filter .pp-chip');
+        popBody.scrollTop = 260;
+        localChipBtn.click();
+        assert.equal(popBody.scrollTop, 0, 'Clicking Local filter chip must reset scrollTop to 0');
+
+        const imageKindChip = popEl.querySelectorAll('.pp-chip')[1];
+        assert.ok(imageKindChip, 'panel-inject.js missing image kind filter .pp-chip');
+        popBody.scrollTop = 190;
+        imageKindChip.click();
+        assert.equal(popBody.scrollTop, 0, 'Clicking kind filter chip must reset scrollTop to 0');
+
+        const searchInp = popEl.querySelector('.pp-inp');
+        assert.ok(searchInp, 'panel-inject.js missing library .pp-inp search input');
+        popBody.scrollTop = 220;
+        searchInp.value = 'Scroll Wall 10';
+        searchInp.dispatchEvent({ type: 'input' });
+        await sleep(220);
+        assert.equal(popBody.scrollTop, 0, 'Debounced search filter must reset scrollTop to 0');
+        assert.ok(
+          popEl.querySelectorAll('.pp-card').length > 0 && popEl.querySelectorAll('.pp-card').length < 90,
+          'Search query must filter the library grid',
+        );
+
+        await Promise.resolve();
+        await Promise.resolve();
         panel.destroy();
         assert.ok(
           revokedBlobUrls.length > revokesBeforePanelDestroy,

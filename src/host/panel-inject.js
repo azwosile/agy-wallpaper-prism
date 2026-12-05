@@ -3486,6 +3486,32 @@
   var lastGridSig = '';
   var lastGridStructSig = '';
 
+  function hashGridItems(arr) {
+    var h1 = 2166136261;
+    for (var i = 0; i < arr.length; i += 1) {
+      var it = arr[i];
+      var s = it
+        ? String(it.id || '') +
+          '\x1f' +
+          String(it.title || '') +
+          '\x1f' +
+          String(it.kind || '') +
+          '\x1f' +
+          String(it.source || '') +
+          '\x1f' +
+          String(it.thumbUrl || '') +
+          (Array.isArray(it.tags) && it.tags.length ? '\x1f' + it.tags.join(',') : '')
+        : '';
+      for (var j = 0; j < s.length; j += 1) {
+        h1 ^= s.charCodeAt(j);
+        h1 = Math.imul(h1, 16777619);
+      }
+      h1 ^= 0x1e;
+      h1 = Math.imul(h1, 16777619);
+    }
+    return (h1 >>> 0).toString(36);
+  }
+
   function renderLibraryGrid() {
     if (!els.grid) return;
     if (!ui.open) {
@@ -3497,10 +3523,11 @@
     var q = String(ui.query || '').trim().toLowerCase();
     var favs = Array.isArray(store.config.favorites) ? store.config.favorites : [];
     var hidden = Array.isArray(store.config.hiddenIds) ? store.config.hiddenIds : [];
-    var activeId = (store.activeItem && store.activeItem.id) || cfgVal('activeWallpaperId') || cfgVal('wallpaperId') || '';
+    var activeId = String((store.activeItem && store.activeItem.id) || cfgVal('activeWallpaperId') || cfgVal('wallpaperId') || '');
     var itemsArr = store.items || [];
-    var firstId = itemsArr.length && itemsArr[0] ? itemsArr[0].id : '';
-    var lastId = itemsArr.length && itemsArr[itemsArr.length - 1] ? itemsArr[itemsArr.length - 1].id : '';
+    var firstId = itemsArr.length && itemsArr[0] ? String(itemsArr[0].id || '') : '';
+    var lastId = itemsArr.length && itemsArr[itemsArr.length - 1] ? String(itemsArr[itemsArr.length - 1].id || '') : '';
+    var itemsHash = hashGridItems(itemsArr);
     var pageLimit = Math.max(PAGE_SIZE, Number(ui.pageLimit) || PAGE_SIZE);
     var animMode = String(cfgVal('libraryAnimatedThumbs') || 'hover');
     var structSig = [
@@ -3514,6 +3541,7 @@
       itemsArr.length,
       firstId,
       lastId,
+      itemsHash,
       favs.join(','),
       hidden.join(','),
     ].join('|');
@@ -3579,7 +3607,7 @@
 
     var shownCount = Math.min(filtered.length, pageLimit);
     filtered.slice(0, shownCount).forEach(function (it) {
-      var isCur = store.skinEnabled && activeId && it.id === activeId;
+      var isCur = Boolean(store.skinEnabled && activeId && String(it.id || '') === activeId);
       var isFav = favs.indexOf(it.id) >= 0;
       var thumb = h('div', { class: 'pp-thumb' }, [h('span', { text: String(it.kind || 'IMG').toUpperCase() })]);
       var thumbImg = null;
@@ -4024,6 +4052,7 @@
     disarmRestore();
     clearThumbObserverTargets();
     lastGridSig = '';
+    lastGridStructSig = '';
     stopHousekeepTimer();
     ui.drilldown = false;
     ui.open = false;
