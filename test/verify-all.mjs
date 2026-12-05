@@ -3734,8 +3734,59 @@ async function main() {
     }
   });
 
-  await check('High-bitrate 4K60 MSE byte-aware backpressure, early rolling eviction (<12s), transient QuotaExceededError (<2s) recovery & non-blanking loop remount', '@exec-mock-tests', async () => {
+  await check('High-bitrate 4K60 MSE byte-aware backpressure, RAP-aligned rolling eviction (<12s), transient QuotaExceededError (<2s) recovery & non-blanking loop remount', '@exec-mock-tests', async () => {
     const wallInjectSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'host', 'wallpaper-inject.js'), 'utf8');
+    // Representative video-only fragmented MP4 metadata (mdhd timescale 1000, track id 1,
+    // tfhd default_sample_flags 0x02000000 => first sample is sync). Payloads are mdat
+    // fillers; the host scanner must skip them without copying.
+    const hbU32 = (...v) => { const b = Buffer.alloc(v.length * 4); v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4)); return b; };
+    const hbBox = (type, ...parts) => {
+      const body = Buffer.concat(parts.map((p) => (Buffer.isBuffer(p) ? p : Buffer.from(p))));
+      const h = Buffer.alloc(8); h.writeUInt32BE(body.length + 8, 0); h.write(type, 4, 'latin1');
+      return Buffer.concat([h, body]);
+    };
+    const hbFull = (type, ver, flags, ...parts) => hbBox(type, Buffer.from([ver, (flags >>> 16) & 255, (flags >>> 8) & 255, flags & 255]), ...parts);
+    const hbMoov = hbBox('moov',
+      hbFull('mvhd', 0, 0, hbU32(0, 0, 1000, 20000, 0x00010000, 0x0100, 0, 0, 0, 0, 0x00010000, 0, 0, 0, 0, 0, 0, 0, 2)),
+      hbBox('mvex', hbFull('trex', 0, 0, hbU32(1, 1, 0, 0, 0x02000000))),
+      hbBox('trak',
+        hbFull('tkhd', 0, 3, hbU32(0, 0, 1, 0, 20000, 0, 0, 1, 0, 0, 0, 0x00010000, 0, 0, 0, 0, 0x00010000, 0, 0, 0, 0)),
+        hbBox('mdia',
+          hbFull('mdhd', 0, 0, hbU32(0, 0, 1000, 20000)),
+          hbFull('hdlr', 0, 0, hbU32(0), 'vide', Buffer.alloc(12)),
+          hbFull('minf', 0, 0, hbBox('stbl', hbFull('stsd', 0, 0, hbU32(0)))))));
+    const hbMoof = (dts, cts = 0, flags = 0x02000000, wide = false) => hbBox('moof',
+      hbBox('traf',
+        hbFull('tfhd', 0, 32, hbU32(1, flags)),
+        hbFull('tfdt', wide ? 1 : 0, 0, wide ? hbU32(0, dts) : hbU32(dts)),
+        hbFull('trun', cts < 0 ? 1 : 0, 0x000800, hbU32(1, cts))));
+    const hbBuildChunk = (i) => {
+      const head = Buffer.concat(i === 0 ? [hbMoov, hbMoof(0)] : [hbMoof(i * 2000)]);
+      const chunk = Buffer.alloc(16 * 1024 * 1024);
+      head.copy(chunk);
+      chunk.writeUInt32BE(chunk.length - head.length, head.length);
+      chunk.write('mdat', head.length + 4);
+      return chunk;
+    };
+    const hbChunk0 = hbBuildChunk(0);
+
+    // Test the scanner with the timestamps from the long-GOP regression. Feed
+    // arbitrarily split metadata, a negative composition offset and a non-RAP.
+    const scannerStart = wallInjectSrc.indexOf('  function createMseKeyframeIndex()');
+    const scannerEnd = wallInjectSrc.indexOf('  // Streaming MediaSource', scannerStart);
+    assert.ok(scannerStart >= 0 && scannerEnd > scannerStart, 'Expected the fMP4 keyframe scanner');
+    const newIndex = vm.runInNewContext(wallInjectSrc.slice(scannerStart, scannerEnd) + '\ncreateMseKeyframeIndex;');
+    const index = newIndex();
+    const splitMetadata = Buffer.concat([hbMoov, hbMoof(10125, -18, 0x02000000, true),
+      hbMoof(10800, 0, 0x01010000), hbMoof(14200, 73)]);
+    for (let i = 0; i < splitMetadata.length; i += 7) index.append(splitMetadata.subarray(i, i + 7), 0.01);
+    const cut = index.cutoff(13.4 - 2.5, 4.217, 13.4);
+    assert.ok(Math.abs(cut - 10.116) < 1e-6, `Expected the 10.117s RAP to be preserved, got ${cut}`);
+    assert.equal(index.cutoff(9.9, 4.217, 13.4), 0, 'Do not cut without a confirmed RAP before the desired boundary');
+    index.append(Buffer.alloc(8), 0.01);
+    assert.equal(index.cutoff(13.4 - 2, 4.217, 13.4), 0, 'Invalid metadata must not fall back to seconds-only eviction');
+    const hbRapTimes = []; // confirmed RAP presentation times from successful appends
+    const hbUnsafeRemoves = [];
     const createdVids = [];
     const mediaSourceByUrl = new Map();
     const vmFetchUrls = [];
@@ -3761,13 +3812,22 @@ async function main() {
         hbAppendedChunks += 1;
         hbBufferedBytes += u8.byteLength;
         mseHook.bufLen = 1;
+        hbRapTimes.push(mseHook.bufEnd);
         mseHook.bufEnd += 2;
       },
-      onRemove(_start, end) {
-        hbEvictions.push({ start: _start, end });
+      onRemove(_start, end, video) {
+        // Real MSE rounds a removal UP to the next random access point: the raw
+        // requested end is NOT what the browser keeps. Model that faithfully.
+        const rounded = hbRapTimes.find((t) => t >= end - 1e-6);
+        const applied = rounded ?? mseHook.bufEnd;
+        hbEvictions.push({ start: _start, end, applied });
+        // Regression guard: a cut landing strictly inside a retained GOP is unsafe.
+        if (applied >= video.currentTime || !hbRapTimes.some((t) => Math.abs(t - end - 0.001) < 1e-6)) {
+          hbUnsafeRemoves.push({ start: _start, end, applied, currentTime: video.currentTime });
+        }
         const span = Math.max(0.01, mseHook.bufEnd - mseHook.bufStart);
-        const frac = Math.max(0, Math.min(1, (end - mseHook.bufStart) / span));
-        mseHook.bufStart = Math.max(mseHook.bufStart, end);
+        const frac = Math.max(0, Math.min(1, (applied - mseHook.bufStart) / span));
+        mseHook.bufStart = Math.max(mseHook.bufStart, applied);
         hbBufferedBytes = Math.max(0, Math.round(hbBufferedBytes * (1 - frac)));
       },
     };
@@ -3823,6 +3883,8 @@ async function main() {
         const sbListeners = new Map();
         const sb = {
           updating: false,
+          mode: 'segments',
+          timestampOffset: 0,
           buffered: {
             get length() { return mseHook.bufLen; },
             start: () => mseHook.bufStart,
@@ -3856,7 +3918,7 @@ async function main() {
             });
           },
           remove(start, end) {
-            mseHook.onRemove(start, end);
+            mseHook.onRemove(start, end, ms._video);
             sb.updating = true;
             queueMicrotask(() => {
               sb.updating = false;
@@ -4070,7 +4132,6 @@ async function main() {
       dispatchEvent: (e) => docRoot.dispatchEvent(e),
     };
 
-    const chunk16M = new Uint8Array(16 * 1024 * 1024);
     const mockFetch = async (url) => {
       const u = String(url || '');
       vmFetchUrls.push(u);
@@ -4091,8 +4152,9 @@ async function main() {
               return {
                 async read() {
                   if (idx < 7) {
+                    const fragment = idx === 0 ? hbChunk0 : hbBuildChunk(idx);
                     idx += 1;
-                    return { done: false, value: chunk16M };
+                    return { done: false, value: fragment };
                   }
                   return { done: true, value: undefined };
                 },
@@ -4199,6 +4261,7 @@ async function main() {
         await sleep(280);
       }
       assert.ok(hbEvictions.length >= 1, 'High-bitrate MSE must proactively evict played frames well before curT = 12s');
+      assert.deepEqual(hbUnsafeRemoves, [], 'Every removal must stop before a known RAP and leave the playhead buffered');
       assert.ok(hbAppendedChunks >= 5, `Expected MSE stream to recover and append >=5 chunks, got ${hbAppendedChunks}`);
       assert.ok(hbBufferedBytes <= 90 * 1024 * 1024, `Buffered bytes exceeded ceiling: ${hbBufferedBytes}`);
 
