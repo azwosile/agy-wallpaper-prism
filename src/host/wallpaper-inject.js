@@ -3588,9 +3588,16 @@
       ' :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card]))';
     var SB_STICKY_B =
       '.sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))';
+    var SB_STICKY_SIDEBAR_B =
+      LEFT_SB_SCOPE +
+      ' .sticky.bg-sidebar:not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))';
     var prefixSticky = function (pfx, sfx) {
       sfx = sfx || '';
       return pfx + ' ' + SB_STICKY_A + sfx + ',\n' + pfx + ' ' + SB_STICKY_B + sfx;
+    };
+    var prefixSidebarSticky = function (pfx, sfx) {
+      sfx = sfx || '';
+      return pfx + ' ' + SB_STICKY_A + sfx + ',\n' + pfx + ' ' + SB_STICKY_SIDEBAR_B + sfx;
     };
     var SB_STYLE_SEL = function (styleName) {
       return GW + '[' + SIDEBAR_STYLE_ATTR + '="' + styleName + '"]';
@@ -3777,6 +3784,17 @@
 
     // #6 Pure-CSS Sidebar List Styles (capsule default, underline, accordion, tree) + #9 Balanced Typography
     out.push(
+      prefixSidebarSticky(SB_STYLE_SEL('capsule'), '') + ' {\n' +
+      '  padding-bottom: 3px !important;\n' +
+      '  box-sizing: border-box !important;\n' +
+      '}\n' +
+      prefixSidebarSticky(SB_STYLE_SEL('capsule'), '::before') + ' {\n' +
+      '  inset: 0 0 3px 0;\n' +
+      '}\n' +
+      prefixSidebarSticky(SB_STYLE_SEL('capsule'), ' .group\\/section-header') + ',\n' +
+      prefixSidebarSticky(SB_STYLE_SEL('capsule'), ' .nav-section-label') + ' {\n' +
+      '  margin-bottom: 0px !important;\n' +
+      '}\n' +
       prefixSticky(SB_STYLE_SEL('underline'), '') + ' {\n' +
       '  border-radius: 0px !important;\n' +
       '}\n' +
@@ -3948,6 +3966,14 @@
       '  padding-top: 2px !important;\n' +
       '  padding-bottom: 2px !important;\n' +
       '  min-height: 24px !important;\n' +
+      '}\n' +
+      prefixSidebarSticky(
+        GW + '[' + SIDEBAR_STYLE_ATTR + '="capsule"][' + SIDEBAR_TYPO_ATTR + '="balanced"]',
+        ' .group\\/section-header'
+      ) + ' {\n' +
+      '  padding-top: 1px !important;\n' +
+      '  padding-bottom: 1px !important;\n' +
+      '  min-height: 21px !important;\n' +
       '}\n' +
       GW + '[' + SIDEBAR_TYPO_ATTR + '="balanced"] ' + LEFT_SB_SCOPE + ' :is(.agy-row-actions, .group\\/header > div.absolute) {\n' +
       '  gap: 2px !important;\n' +

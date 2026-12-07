@@ -12302,8 +12302,131 @@ async function main() {
         assert.equal(stylesAudit.treeOrder, '-1', `tree mode expected leading order:-1 chevron, got ${stylesAudit.treeOrder}`);
         assert.equal(stylesAudit.sbBorderVar, 'transparent', `sidebar.borderStyle="none" expected transparent --prism-border-sidebar, got ${stylesAudit.sbBorderVar}`);
         assert.equal(stylesAudit.sbBwTopVar, '0px', `sidebar.borderStyle="none" expected 0px --prism-bw-sidebar-top, got ${stylesAudit.sbBwTopVar}`);
+
+        // PR #20 Live & Static regression audit:
+        //   1) non-sidebar #v234-cust-sticky-bar keeps native paddingBottom and ::before top/bottom=0px
+        //   2) sidebar sticky capsule ::before has top=0px, bottom=3px without inflating auto-height host
+        //   3) sidebar sticky accordion keeps paddingBottom=0px and ::before top/bottom=0px
+        //   4) fixed 24px balanced slot keeps .group/section-header bottom <= ::before bottom (0px overflow)
+        const measureStickyGeometry = (page) =>
+          page.evaluate(`(() => {
+            const cust = document.getElementById('v234-cust-sticky-bar');
+            const prevCustPad = cust.style.padding;
+            cust.style.padding = '12px 16px';
+            const custCs = getComputedStyle(cust);
+            const custBefore = getComputedStyle(cust, '::before');
+
+            const stickyProj = document.getElementById('hub-sidebar-sticky-projects');
+            const stickyProjCs = getComputedStyle(stickyProj);
+            const stickyProjBefore = getComputedStyle(stickyProj, '::before');
+            const stickyProjRect = stickyProj.getBoundingClientRect();
+
+            // Inject a fixed 24px virtualized sidebar slot probe matching real Antigravity balanced rows
+            let probe = document.getElementById('pr20-fixed-24-probe');
+            if (!probe) {
+              probe = document.createElement('div');
+              probe.id = 'pr20-fixed-24-probe';
+              probe.setAttribute('data-index', '99');
+              probe.setAttribute('data-sidebar-section-drop-id', 'pr20-fixed-24-slot');
+              probe.className = 'bg-sidebar';
+              probe.style.cssText = 'position:relative;height:24px;width:220px;';
+              probe.innerHTML =
+                '<div data-testid="section-header" data-title="Idle">' +
+                '<div id="pr20-fixed-24-inner" class="group/section-header bg-sidebar" style="display:flex;align-items:center;justify-content:space-between;gap:4px;">' +
+                '<h2 class="mock-section-h2"><span>Idle</span></h2>' +
+                '<button type="button" class="mock-section-action-btn">+</button>' +
+                '</div></div>';
+              stickyProj.parentElement.appendChild(probe);
+            }
+            const probeRect = probe.getBoundingClientRect();
+            const probeBefore = getComputedStyle(probe, '::before');
+            const inner = document.getElementById('pr20-fixed-24-inner');
+            const innerRect = inner.getBoundingClientRect();
+            const beforeBottomInset = parseFloat(probeBefore.bottom) || 0;
+            const beforeBottomY = probeRect.bottom - beforeBottomInset;
+            const overflowPx = Math.round((innerRect.bottom - beforeBottomY) * 100) / 100;
+
+            const result = {
+              custPadBottom: custCs.paddingBottom,
+              custBeforeTop: custBefore.top,
+              custBeforeBottom: custBefore.bottom,
+              stickyPadBottom: stickyProjCs.paddingBottom,
+              stickyHeight: Math.round(stickyProjRect.height * 100) / 100,
+              stickyBeforeTop: stickyProjBefore.top,
+              stickyBeforeBottom: stickyProjBefore.bottom,
+              fixedBeforeTop: probeBefore.top,
+              fixedBeforeBottom: probeBefore.bottom,
+              fixedOverflowPx: overflowPx,
+            };
+            probe.remove();
+            cust.style.padding = prevCustPad;
+            return result;
+          })()`);
+
+        const assertStickyParity = (label, capGeo, accGeo) => {
+          assert.equal(capGeo.custPadBottom, '12px', `${label} capsule: #v234-cust-sticky-bar paddingBottom crushed (${capGeo.custPadBottom})`);
+          assert.equal(capGeo.custBeforeTop, '0px', `${label} capsule: #v234-cust-sticky-bar::before top must stay 0px (got ${capGeo.custBeforeTop})`);
+          assert.equal(capGeo.custBeforeBottom, '0px', `${label} capsule: #v234-cust-sticky-bar::before bottom must stay 0px (got ${capGeo.custBeforeBottom})`);
+          assert.equal(capGeo.stickyBeforeTop, '0px', `${label} capsule: sidebar sticky::before top must be 0px (got ${capGeo.stickyBeforeTop})`);
+          assert.equal(capGeo.stickyBeforeBottom, '3px', `${label} capsule: sidebar sticky::before bottom must be 3px (got ${capGeo.stickyBeforeBottom})`);
+          assert.ok(capGeo.stickyHeight <= 24.5, `${label} capsule: auto-height sticky host inflated to ${capGeo.stickyHeight}px (expected <= 24px)`);
+          assert.equal(capGeo.fixedBeforeTop, '0px', `${label} capsule fixed 24px slot: ::before top must be 0px (got ${capGeo.fixedBeforeTop})`);
+          assert.equal(capGeo.fixedBeforeBottom, '3px', `${label} capsule fixed 24px slot: ::before bottom must be 3px (got ${capGeo.fixedBeforeBottom})`);
+          assert.ok(capGeo.fixedOverflowPx <= 0.5, `${label} capsule fixed 24px slot: .group/section-header overflowed ::before by ${capGeo.fixedOverflowPx}px`);
+
+          assert.equal(accGeo.stickyPadBottom, '0px', `${label} accordion: sticky host paddingBottom must stay 0px (got ${accGeo.stickyPadBottom})`);
+          assert.equal(accGeo.stickyBeforeTop, '0px', `${label} accordion: sticky::before top must stay 0px (got ${accGeo.stickyBeforeTop})`);
+          assert.equal(accGeo.stickyBeforeBottom, '0px', `${label} accordion: sticky::before bottom must stay 0px (got ${accGeo.stickyBeforeBottom})`);
+          assert.ok(accGeo.stickyHeight <= 24.5, `${label} accordion: auto-height sticky host inflated to ${accGeo.stickyHeight}px (expected <= 24px)`);
+        };
+
+        // Live check
+        await hubPage.evaluate(`window.__agyPrism.updateConfig({ sidebarTypographyMode: 'balanced', regions: { sidebar: { listStyle: 'capsule', borderStyle: 'full' } } })`);
+        await sleep(40);
+        const liveCapSticky = await measureStickyGeometry(hubPage);
+        await hubPage.evaluate(`window.__agyPrism.updateConfig({ sidebarTypographyMode: 'balanced', regions: { sidebar: { listStyle: 'accordion', borderStyle: 'full' } } })`);
+        await sleep(40);
+        const liveAccSticky = await measureStickyGeometry(hubPage);
+        assertStickyParity('Live', liveCapSticky, liveAccSticky);
+
+        // Static CSS parity check
+        const staticHubPage = await browser.openPage({
+          url: `${HUB_MOCK_ORIGIN}/hub`,
+          requestHandler: universalHttpRouter,
+        });
+        try {
+          const baseSt = await studio.getState();
+          const applyStaticSidebarStyle = async (listStyle) => {
+            const payload = buildClientSkinPayload(
+              { ...baseSt.config, sidebarTypographyMode: 'balanced', regions: { ...(baseSt.config?.regions || {}), sidebar: { ...(baseSt.config?.regions?.sidebar || {}), listStyle, borderStyle: 'full' } } },
+              auroraItem,
+              baseSt.mediaOrigin,
+              { skinEnabled: true },
+            );
+            const css = buildStaticCssSheet(payload);
+            await staticHubPage.evaluate(`(() => {
+              let st = document.getElementById('pr20-static-sheet');
+              if (!st) {
+                st = document.createElement('style');
+                st.id = 'pr20-static-sheet';
+                document.head.appendChild(st);
+              }
+              st.textContent = ${JSON.stringify(css)};
+            })()`);
+            await sleep(40);
+          };
+          await applyStaticSidebarStyle('capsule');
+          const staticCapSticky = await measureStickyGeometry(staticHubPage);
+          await applyStaticSidebarStyle('accordion');
+          const staticAccSticky = await measureStickyGeometry(staticHubPage);
+          assertStickyParity('Static', staticCapSticky, staticAccSticky);
+          assert.deepEqual(staticHubPage.pageExceptions, []);
+        } finally {
+          await browser.closePage(staticHubPage);
+        }
+
         assert.deepEqual(hubPage.pageExceptions, []);
-        return `4 sidebar styles + balanced (h2=${stylesAudit.h2FontSize}px, btn=${stylesAudit.filterBtnW}px) + border:off verified`;
+        return `4 sidebar styles + balanced (h2=${stylesAudit.h2FontSize}px, btn=${stylesAudit.filterBtnW}px) + border:off + capsule sticky 3px gap (Live & Static) verified`;
       } finally {
         await browser.closePage(hubPage);
       }
