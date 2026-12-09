@@ -1,4 +1,4 @@
-# Wallpaper Prism Documentation Index · 文档导航 (`v2.4.2`)
+# Wallpaper Prism Documentation Index · 文档导航 (`v2.4.3`)
 
 **语言 / Language**: [简体中文](#简体中文索引) · [English](#english-index) · [返回主 README](../README.md)
 
@@ -6,14 +6,14 @@
 
 ## 简体中文索引
 
-### 1. 当前 `v2.4.2` 活跃文档
+### 1. 当前 `v2.4.3` 活跃文档
 
 | 文档 | 作用与内容定位 | 维护状态 |
 |---|---|---|
-| [../README.md](../README.md) | 项目中英双语主页：`v2.4.2` 核心亮点（输入栏 `#agy-prism-pill` 重挂载恢复与多窗格活跃跟随、可选自定义开场动画、12 区域对话气泡与控件玻璃化 + 默认无毛玻璃、4K60 MSE 零闪烁流控、Scene 高清 `.tex` 解码与 12 区域拾取器）、安装方法、快速开始、架构、脚本、排障与致谢 | **Active (`v2.4.2`)** |
-| [CHANGELOG.md](./CHANGELOG.md) | 完整双语版本更新日志（覆盖 `v1.1.0` 至 `v2.4.2` 全部 Release、PR 与贡献者致谢） | **Active (`v2.4.2`)** |
-| [dsh-parity-spec.md](./dsh-parity-spec.md) | 上游 `dsh-plugin-wallpaper-engine v1.4.2` 逆向分析（`§1`–`§3`）与 `agy-wallpaper-prism v2.4.2` 功能对齐清单（`§4`–`§5`） | **Active (`v2.4.2`)** |
-| [../skills/wallpaper-prism/SKILL.md](../skills/wallpaper-prism/SKILL.md) | Agent 按需调度指南：Sidecar / Customizations 链接、开场动画配置、12 区域拾取器流程与 `host/cli.mjs` 安全命令集 | **Active (`v2.4.2`)** |
+| [../README.md](../README.md) | 项目中英双语主页：`v2.4.3` 核心亮点（Linux/macOS 跨平台 CDP 与无损启动器、4K60 MSE 关键帧安全驱逐、Scene/Web/Quick Prism/侧栏粘性标题优化、输入栏 `#agy-prism-pill` 重挂载恢复、可选开场动画与 12 区域无毛玻璃体系）、安装方法、快速开始、架构、脚本、排障与致谢 | **Active (`v2.4.3`)** |
+| [CHANGELOG.md](./CHANGELOG.md) | 完整双语版本更新日志（覆盖 `v1.1.0` 至 `v2.4.3` 全部 Release、PR 与贡献者致谢） | **Active (`v2.4.3`)** |
+| [dsh-parity-spec.md](./dsh-parity-spec.md) | 上游 `dsh-plugin-wallpaper-engine v1.4.2` 逆向分析（`§1`–`§3`）与 `agy-wallpaper-prism v2.4.3` 功能对齐清单（`§4`–`§5`） | **Active (`v2.4.3`)** |
+| [../skills/wallpaper-prism/SKILL.md](../skills/wallpaper-prism/SKILL.md) | Agent 按需调度指南：Sidecar / Customizations 链接、开场动画配置、12 区域拾取器流程与 `host/cli.mjs` 安全命令集 | **Active (`v2.4.3`)** |
 
 ### 2. 历史快照与硬冻结基线（只读存档）
 
@@ -34,14 +34,14 @@
 
 ## English Index
 
-### 1. Active `v2.4.2` Documentation
+### 1. Active `v2.4.3` Documentation
 
 | Document | Scope & Purpose | Status |
 |---|---|---|
-| [../README.md](../README.md) | Bilingual project homepage covering `v2.4.2` highlights (composer `#agy-prism-pill` remount recovery & active multi-pane following, optional customizable Opening Animation, 12-region chat bubbles & controls glassmorphism with default no blur, 4K60 MSE zero-blanking flow, Scene HD `.tex` decoding & 12-region Live Host Region Picker), install methods, quick start, architecture, scripts, troubleshooting & acknowledgments | **Active (`v2.4.2`)** |
-| [CHANGELOG.md](./CHANGELOG.md) | Complete bilingual release history from `v1.1.0` through `v2.4.2` with PR/Issue provenance | **Active (`v2.4.2`)** |
-| [dsh-parity-spec.md](./dsh-parity-spec.md) | Upstream `dsh-plugin-wallpaper-engine v1.4.2` reverse-engineering reference (`§1`–`§3`) and `agy-wallpaper-prism v2.4.2` parity checklist (`§4`–`§5`) | **Active (`v2.4.2`)** |
-| [../skills/wallpaper-prism/SKILL.md](../skills/wallpaper-prism/SKILL.md) | Agent navigation, Opening Animation & safe `host/cli.mjs` reference (`v2.4.2`) | **Active (`v2.4.2`)** |
+| [../README.md](../README.md) | Bilingual project homepage covering `v2.4.3` highlights (Linux/macOS CDP & non-destructive launchers, keyframe-safe 4K60 MSE eviction, Scene/Web/Quick Prism/sidebar sticky header fixes, composer `#agy-prism-pill` remount recovery, optional Opening Animation & 12-region zero-blur glassmorphism), install methods, quick start, architecture, scripts, troubleshooting & acknowledgments | **Active (`v2.4.3`)** |
+| [CHANGELOG.md](./CHANGELOG.md) | Complete bilingual release history from `v1.1.0` through `v2.4.3` with PR/Issue provenance | **Active (`v2.4.3`)** |
+| [dsh-parity-spec.md](./dsh-parity-spec.md) | Upstream `dsh-plugin-wallpaper-engine v1.4.2` reverse-engineering reference (`§1`–`§3`) and `agy-wallpaper-prism v2.4.3` parity checklist (`§4`–`§5`) | **Active (`v2.4.3`)** |
+| [../skills/wallpaper-prism/SKILL.md](../skills/wallpaper-prism/SKILL.md) | Agent navigation, Opening Animation & safe `host/cli.mjs` reference (`v2.4.3`) | **Active (`v2.4.3`)** |
 
 ### 2. Historical Snapshots & Frozen Baselines (Read-Only)
 

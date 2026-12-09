@@ -6,6 +6,28 @@
 
 ## 简体中文更新日志
 
+### `v2.4.3` (2026-12-09) — Linux/macOS 跨平台 CDP 支持、4K60 MSE 关键帧安全驱逐、Scene/Web/Quick Prism/侧栏体验与 Sidecar 隔离加固
+
+- **社区贡献者致谢**：诚挚感谢 [`@SparkBubble`](https://github.com/SparkBubble)（PR `#17`）、[`@zmzwynzj`](https://github.com/zmzwynzj)（PR `#16`、`#21`）与 [`@hongfeng-nex`](https://github.com/hongfeng-nex)（PR `#18`、`#19`、`#20`）在本周期贡献的 6 项高质量 PR；以下变更已全部完成跨平台/无头 Chromium 深度加固并合入本版本。
+- **Linux / macOS 完整跨平台 CDP 发现、无损启动器与跨平台 UI/CLI（PR `#17`，`47b7d03` → `197e013` → `136cb84`）**：
+  - **跨平台 `DevToolsActivePort` 与宿主发现（`D3`）**：支持 `AGY_BROWSER_ACTIVE_PORT_FILE`、`AGY_PROFILE_DIR`、`ANTIGRAVITY_USER_DATA_DIR`、Windows `%APPDATA%`、macOS `~/Library/Application Support` 与 Linux `$XDG_CONFIG_HOME` / `~/.config` / Flatpak / Snap 路径按新近度自动发现，严格保持 `profileDir` 隔离与默认 `9222` 端口守卫；扩展 `resolveAntigravityExe()` 覆盖 macOS/Linux 安装路径并新增 `resolveMacAntigravityAppBundle()`。
+  - **无损启动器**：Linux 按 FreeDesktop XDG 规范生成用户级覆写 `~/.local/share/applications/*.desktop`（免 `sudo`、保留引号/字段码与 `[Desktop Action *]`、不改系统文件）；macOS 生成零依赖原生 `.app` 启动器 `~/Applications/Antigravity (Prism Glass).app`（`LSUIElement=true`、不破坏宿主代码签名、带标记安全卸载）。
+  - **跨平台 Studio UI / CLI 与快捷键防护（`D7`, `D19`）**：原生 CDP 连通时展示柔和的 `NATIVE CDP READY` 状态与平台启动指引，双语 `i18n` 扩充至 **`516` 键**（`516 === 516`）；修复 `CdpSession.close()` 挂起 Promise 与回调生命周期（`D19`）；微引导与 `panel-inject.js` 采用 `e.code` 支持 macOS `⌥⌘W` / `⌥⌘⇧R`（紧急恢复 `⌥⌘⇧R` 位于 `<= 6,144 B` 微引导），并在 `.monaco-editor` 内为 Vim 用户防护 `4× Esc`（`D7`）；加固提交 `136cb84` 补齐 ReDoS 修复、启动器护栏、8 字段状态刷新与跨平台单测 **`S2-11`**。
+- **4K60 MSE 驱逐按视频关键帧对齐与长 GOP / 配额恢复（PR `#21`，`e5927cd` → `acdb9b4` → `e3512d4`）**：
+  - 新增无拷贝流式 ISOBMFF 解析器 `createMseKeyframeIndex` 将高码率 MSE 滚动驱逐边界严格对齐至视频关键帧，避免切段解码失真或黑屏。
+  - 加固提交 `e3512d4` 完善驱逐边界判定、流中配额耗尽（`QuotaExceededError`）回退、长 GOP 恢复、非连续缓冲裁切、过期 `onVideoError` 守卫、`isMseHeadEvicted()` GC 驱逐循环重挂载及 9 组回归测试。
+- **Scene 多层透明 `.tex` 过滤与 `web`/`scene` `plugin://` 探测回退（PR `#16` `f32c2ad` → `7ffde4c` → `a4031d9`；PR `#18` `3741735` → `ef4d0da` → `ac41bd8`；交叉 E2E `daff200`）**：
+  - **PR `#16`**：自定义着色器多层 Scene 壁纸识别并跳过半透明覆盖层 `.tex`，优先提取不透明背景 `.tex` 或优雅回退高清预览图；`a4031d9` 加固 PNG 边界校验、延迟编码、负缓存与 Linux 路径处理。
+  - **PR `#18`**：挂载 `web`/`scene` 壁纸 iframe 前执行 `350ms` `HEAD` 探测避免空白错误页顶掉原壁纸；`ac41bd8` 加固 `alivePluginOrigins` 跨类型防毒化、过期 iframe 事件防取消新探测定时器、冷启动 `__prismProbing` 防重入与 `S3-08` 回归；`daff200` 新增 PR `#16` + `#18` 交叉 E2E 验证。
+- **Quick Prism 壁纸库滚动位置保留与原地激活更新（PR `#19`，`20a78f7` → `19df331` → `981db64`）**：
+  - 在 `Ctrl+Alt+W` Quick Prism 浮窗内切换壁纸时保留列表滚动位置并原地更新激活卡片，不再跳回顶部；`981db64` 补齐 `close()` 缩略图观察器重置、`structSig` 结构签名防漏刷与回归测试。
+- **侧栏 `capsule + balanced` 粘性分组标题 3px 底部呼吸间距及作用域加固（PR `#20`，`c5585f0` + 收口加固）**：
+  - 严格限定左侧栏作用域与共享 `buildStickySelectors`，保护非侧栏 `.sticky.bg-background` 工具栏与 `accordion`/`underline`/`tree` 样式，实现 Live 与 `static-css` 1:1 同步对齐。
+  - 合入收口加固将宿主 `padding-bottom: 3px`、`::before` inset 与 `.group/section-header` 压缩规则统一门控至 `capsule + balanced`（消除 `capsule + native` 下固定 `24px` 槽位含 `20×20px` 原生按钮的 `+3px` 纵向溢出，以及自动高度行 `+3px` 高度膨胀如 `20px -> 23px` 的回归），移除无效 `.nav-section-label` 选择器，复用单次 `buildStickySelectors` 实例，并在无头 Chromium 套件 **`S3-03`** 补齐 Live/Static、`capsule + native`、Branch B 独占探针与三类非胶囊样式完整覆盖。
+- **Sidecar `dataDir` 继承防呆与遗留版本漂移修复（`sidecars/prism_studio/main.mjs`, `src/host/index.mjs`, `test/verify-all.mjs`）**：
+  - 新增纯函数 `extractRequestedDataDir()` 与导出 `resolvePrismStudioDataDir()`：当 `createPrismStudioServer()` 传入自定义 `options.engine` 且省略/空白 `options.dataDir` 时，自动继承 `options.engine.store.dataDir`（兜底 `options.engine.dataDir`），显式 `options.dataDir` 保持最高优先级，默认无 `engine` 启动路径 100% 不变；同步暴露返回值 `dataDir` 字段并新增隔离诱饵回归单测 **`S2-12`**，杜绝测试或诊断脚本误接管宿主在线 Sidecar。
+  - 修正 `src/host/index.mjs` 遗留静态注释常量 `VERSION` 漂移（`2.4.0 -> 2.4.3`），全仓版本号、确定性 `index.html` 构建产物及文档同步升级至 `v2.4.3`。
+
 ### `v2.4.2` — 输入栏 `#agy-prism-pill` 重挂载恢复、多窗格活跃跟随与零空转观测加固
 
 - **致谢 [`@zmzwynzj`](https://github.com/zmzwynzj)（PR `#15`）**：感谢指出面板关闭态下 React 重建输入栏导致 `#agy-prism-pill` / `#agy-prism-pill-css` 丢失与多窗格输入栏跟随问题并提出初始修复方向；本版本基于该方向完成了全链路工程加固与自动化回归验证。
@@ -89,6 +111,28 @@
 ---
 
 ## English Changelog
+
+### `v2.4.3` (2026-12-09) — Linux/macOS CDP Support, Keyframe-Safe 4K60 MSE Eviction, Scene/Web/Quick Prism/Sidebar Polish & Sidecar Isolation Hardening
+
+- **Community Credits**: Special thanks to [`@SparkBubble`](https://github.com/SparkBubble) (PR `#17`), [`@zmzwynzj`](https://github.com/zmzwynzj) (PR `#16`, `#21`), and [`@hongfeng-nex`](https://github.com/hongfeng-nex) (PR `#18`, `#19`, `#20`) for six high-impact PRs in this release cycle, each paired with cross-platform and Headless Chromium hardening.
+- **Full Linux & macOS CDP Discovery, Non-Destructive Launchers & Cross-Platform UI/CLI (PR `#17`, `47b7d03` → `197e013` → `136cb84`)**:
+  - **Cross-Platform `DevToolsActivePort` & Host Discovery (`D3`)**: Auto-discovers `DevToolsActivePort` across `AGY_BROWSER_ACTIVE_PORT_FILE`, `AGY_PROFILE_DIR`, `ANTIGRAVITY_USER_DATA_DIR`, Windows `%APPDATA%`, macOS `~/Library/Application Support`, and Linux `$XDG_CONFIG_HOME` / `~/.config` / Flatpak / Snap ordered by recency, preserving `profileDir` isolation and the `9222` guardrail; expands `resolveAntigravityExe()` for macOS/Linux and adds `resolveMacAntigravityAppBundle()`.
+  - **Non-Destructive Launchers**: Writes user-level FreeDesktop XDG overrides (`~/.local/share/applications/*.desktop`, no `sudo`, preserving quotes/field codes/`[Desktop Action *]`) on Linux and generates a zero-dependency `~/Applications/Antigravity (Prism Glass).app` launcher (`LSUIElement=true`, preserving `/Applications/Antigravity.app` code signature with safe marker-verified removal) on macOS.
+  - **Cross-Platform Studio UI / CLI & Shortcut Guards (`D7`, `D19`)**: Displays a calm `NATIVE CDP READY` state and platform-accurate launcher guidance when native CDP is active, expanding bilingual `i18n` to **`516` paired keys** (`516 === 516`); fixes `CdpSession.close()` pending-promise/handler cleanup (`D19`); uses `e.code` for macOS `⌥⌘W` / `⌥⌘⇧R` across micro-bootstrap (`<= 6,144 B`, handling both) and `panel-inject.js` (`⌥⌘W`) while guarding `4× Esc` inside `.monaco-editor` for Vim users (`D7`); hardening commit `136cb84` fixes ReDoS, tightens launcher guardrails & 8-field state refresh, and adds cross-platform suite **`S2-11`**.
+- **Keyframe-Aligned 4K60 MSE Eviction & Long-GOP / Quota Recovery (PR `#21`, `e5927cd` → `acdb9b4` → `e3512d4`)**:
+  - Adds a zero-copy streaming ISOBMFF parser (`createMseKeyframeIndex`) to align MSE buffer eviction boundaries strictly to video keyframes, preventing decoder corruption and black frames during long high-bitrate playback.
+  - Hardening commit `e3512d4` strengthens eviction boundaries, mid-stream `QuotaExceededError` fallback, long-GOP recovery, discontinuous buffer trimming, stale `onVideoError` guards, `isMseHeadEvicted()` GC-eviction loop remount, and 9 regression tests.
+- **Scene Transparent `.tex` Filtering & `web`/`scene` `plugin://` Probe Fallback (PR `#16` `f32c2ad` → `7ffde4c` → `a4031d9`; PR `#18` `3741735` → `ef4d0da` → `ac41bd8`; Cross-PR E2E `daff200`)**:
+  - **PR `#16`**: Rejects semi-transparent overlay `.tex` assets in custom-shader multi-layer scenes, preferring opaque background `.tex` or falling back cleanly to the HD preview image; `a4031d9` hardens PNG bounds checks, deferred encoding, negative caching, and Linux paths.
+  - **PR `#18`**: Runs a `350ms` `HEAD` probe before mounting `web`/`scene` wallpaper iframes so blank error frames never displace an active wallpaper; `ac41bd8` prevents cross-type `alivePluginOrigins` poisoning, guards stale iframe events from canceling fresh probe timers, prevents cold-start `__prismProbing` re-entrancy, and expands `S3-08`; `daff200` adds cross-PR `#16 + #18` E2E verification.
+- **Quick Prism Library Scroll Preservation & In-Place Active Card Update (PR `#19`, `20a78f7` → `19df331` → `981db64`)**:
+  - Preserves wallpaper library scroll offset and updates the active card in place inside the `Ctrl+Alt+W` Quick Prism popover instead of jumping back to the top; `981db64` hardens `close()` thumbnail-observer teardown, `structSig` structural hashing, and regression tests.
+- **Sidebar `capsule + balanced` 3px Sticky Header Breathing Gap & Scoping Hardening (PR `#20`, `c5585f0` + Follow-Up Hardening)**:
+  - Scopes the 3px bottom breathing gap strictly to left-sidebar sticky headers via shared `buildStickySelectors`, preserving non-sidebar `.sticky.bg-background` toolbars and `accordion`/`underline`/`tree` styles with 1:1 Live/`static-css` parity.
+  - Follow-up hardening gates the 3px padding-bottom, `::before` inset, and `.group/section-header` compacting rules strictly to `capsule + balanced` (eliminating a `+3px` vertical overflow in fixed `24px` `capsule + native` slots housing `20×20px` native buttons and `+3px` height inflation on auto-height rows such as `20px -> 23px`), drops dead `.nav-section-label` CSS rules, reuses a single `buildStickySelectors` instance, and expands Headless Chromium suite **`S3-03`** across Live & Static, `capsule + native`, an exclusive Branch B probe, and all non-capsule sidebar styles.
+- **Sidecar `dataDir` Inheritance Guard & Legacy Version Drift Fix (`sidecars/prism_studio/main.mjs`, `src/host/index.mjs`, `test/verify-all.mjs`)**:
+  - Added pure helper `extractRequestedDataDir()` and exported `resolvePrismStudioDataDir()`: when `createPrismStudioServer()` receives a custom `options.engine` with omitted or whitespace `options.dataDir`, it automatically inherits `options.engine.store.dataDir` (falling back to `options.engine.dataDir`), while explicit `options.dataDir` retains top priority and default no-engine startups remain 100% unchanged; also exposes `dataDir` on the returned server handle and adds isolated decoy regression test **`S2-12`** to prevent test/diagnostic callers from taking over a live host Sidecar.
+  - Fixed legacy `VERSION` constant drift in `src/host/index.mjs` (`2.4.0 -> 2.4.3`) and synchronized all version anchors, deterministic `index.html`, and docs to `v2.4.3`.
 
 ### `v2.4.2` — Composer `#agy-prism-pill` Remount Recovery, Active Multi-Pane Following & Zero-Churn Observer Hardening
 
