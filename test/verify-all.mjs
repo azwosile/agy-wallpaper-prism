@@ -8869,6 +8869,328 @@ async function main() {
     return `D3(Win/macOS/Linux+mtime+isolation) + Linux XDG .desktop(Flatpak @@u+symlink+dedup+fallback) + macOS .app(LSUIElement+icon+safe-rm) + D19(CdpSession.close) + D7(Option+Cmd+W/R+Vim 4x-Esc) + ReDoS(${redosElapsedMs.toFixed(2)}ms) + UI(8-field refresh+nativeAutoConnected)`;
   });
 
+  await check('S2-12: Sidecar `createPrismStudioServer` `dataDir` inheritance from `options.engine.store.dataDir`, explicit override precedence, default fallback & isolated takeover/port release', '@sidecar-hardener', async () => {
+    const { spawn } = await import('node:child_process');
+    const net = await import('node:net');
+    const { resolvePrismStudioDataDir } = await import(
+      pathToFileURL(path.join(REPO_ROOT, 'sidecars', 'prism_studio', 'main.mjs')).href
+    );
+    const { createWallpaperPrismEngine, resolveDefaultPrismDataDir } = await import(
+      pathToFileURL(path.join(REPO_ROOT, 'src', 'engine', 'index.mjs')).href
+    );
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-prism-s212-'));
+    const decoyDefaultDir = path.join(tmpRoot, 'decoy-default-data');
+    const engineInheritDir = path.join(tmpRoot, 'engine-inherit-data');
+    const engineWsDir = path.join(tmpRoot, 'engine-ws-data');
+    const engineDirectDir = path.join(tmpRoot, 'engine-direct-data');
+    const engineOverriddenDir = path.join(tmpRoot, 'engine-overridden-data');
+    const explicitOverrideDir = path.join(tmpRoot, 'explicit-override-data');
+    const emptySteamDir = path.join(tmpRoot, 'empty-steam');
+    fs.mkdirSync(decoyDefaultDir, { recursive: true });
+    fs.mkdirSync(emptySteamDir, { recursive: true });
+
+    const prevAgyDataDir = process.env.AGY_PRISM_DATA_DIR;
+    const prevExecDataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+    const realDefaultDirSnapshot = resolveDefaultPrismDataDir('');
+
+    const decoyHits = [];
+    let decoyChild = null;
+    const decoyServer = http.createServer((req, res) => {
+      decoyHits.push(`${req.method} ${req.url}`);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (String(req.url || '').startsWith('/api/status')) {
+        res.end(JSON.stringify({
+          ok: true,
+          plugin: 'agy-wallpaper-prism',
+          studioUri: 'sidecar://agy-wallpaper-prism/prism_studio/',
+          pid: decoyChild?.pid || 0,
+        }));
+        return;
+      }
+      res.end(JSON.stringify({ ok: true, shuttingDown: true }));
+    });
+    let engine1 = null;
+    let engine2 = null;
+    let engine3 = null;
+    let srvInherit = null;
+    let srvWs = null;
+    let srvExplicit = null;
+
+    const assertPortReleased = async (port) => {
+      await new Promise((resolveProbe, rejectProbe) => {
+        const probe = net.createServer();
+        probe.once('error', rejectProbe);
+        probe.listen(port, '127.0.0.1', () => {
+          probe.close((closeErr) => (closeErr ? rejectProbe(closeErr) : resolveProbe()));
+        });
+      });
+    };
+
+    try {
+      // 1) Pure resolution precedence check (no server boot, never touches host sidecar_data)
+      assert.equal(resolvePrismStudioDataDir({}), realDefaultDirSnapshot, 'Empty options must preserve default dataDir resolution');
+      assert.equal(resolvePrismStudioDataDir(), realDefaultDirSnapshot, 'Omitted options must preserve default dataDir resolution');
+      assert.equal(
+        resolvePrismStudioDataDir({ dataDir: '   ', engine: { store: { dataDir: '' } } }),
+        realDefaultDirSnapshot,
+        'Blank dataDir + blank engine.store.dataDir must fall back to default dataDir',
+      );
+      assert.equal(
+        resolvePrismStudioDataDir({ engine: { store: { dataDir: 12345 } } }),
+        realDefaultDirSnapshot,
+        'Non-string engine.store.dataDir must be ignored safely',
+      );
+      assert.equal(
+        resolvePrismStudioDataDir({ engine: { store: { dataDir: engineInheritDir } } }),
+        path.resolve(engineInheritDir),
+        'Expected inheritance from options.engine.store.dataDir',
+      );
+      assert.equal(
+        resolvePrismStudioDataDir({ engine: { dataDir: engineDirectDir } }),
+        path.resolve(engineDirectDir),
+        'Expected fallback inheritance from options.engine.dataDir when store.dataDir absent',
+      );
+      assert.equal(
+        resolvePrismStudioDataDir({
+          engine: { store: { dataDir: engineInheritDir }, dataDir: engineDirectDir },
+        }),
+        path.resolve(engineInheritDir),
+        'Expected options.engine.store.dataDir to take precedence over options.engine.dataDir',
+      );
+      assert.equal(
+        resolvePrismStudioDataDir({
+          dataDir: explicitOverrideDir,
+          engine: { store: { dataDir: engineOverriddenDir } },
+        }),
+        path.resolve(explicitOverrideDir),
+        'Expected explicit options.dataDir to override options.engine.store.dataDir',
+      );
+
+      // 2) Redirect env default to an isolated decoy dataDir containing a live decoy Sidecar candidate
+      //    so even a future regression fails safely against the decoy instead of touching host sidecar_data.
+      await new Promise((resolveListen, rejectListen) => {
+        decoyServer.once('error', rejectListen);
+        decoyServer.listen(0, '127.0.0.1', () => resolveListen());
+      });
+      const decoyPort = decoyServer.address().port;
+      decoyChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      decoyChild.unref?.();
+      assert.ok(
+        Number.isInteger(decoyChild.pid) && decoyChild.pid > 0 && decoyChild.pid !== process.pid,
+        'Failed to spawn isolated decoy child PID',
+      );
+
+      const decoyServerInfoPath = path.join(decoyDefaultDir, 'server_info.json');
+      const decoyRegistryPath = path.join(decoyDefaultDir, 'sidecar-registry.json');
+      const decoyCanaryPath = path.join(decoyDefaultDir, 'canary.json');
+      const decoyServerInfoRaw = `${JSON.stringify({
+        plugin: 'agy-wallpaper-prism',
+        pid: decoyChild.pid,
+        port: decoyPort,
+        token: 'decoy-prod-token',
+        instanceId: 'decoy-prod-inst',
+      }, null, 2)}\n`;
+      const decoyRegistryRaw = `${JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            plugin: 'agy-wallpaper-prism',
+            studioUri: 'sidecar://agy-wallpaper-prism/prism_studio/',
+            pid: decoyChild.pid,
+            port: decoyPort,
+            token: 'decoy-prod-token',
+          },
+        ],
+      }, null, 2)}\n`;
+      fs.writeFileSync(decoyServerInfoPath, decoyServerInfoRaw, 'utf8');
+      fs.writeFileSync(decoyRegistryPath, decoyRegistryRaw, 'utf8');
+
+      // Verify ANTIGRAVITY_EXECUTABLE_DATA_DIR & AGY_PRISM_DATA_DIR default fallback + engine override
+      delete process.env.AGY_PRISM_DATA_DIR;
+      process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = decoyDefaultDir;
+      assert.equal(
+        resolvePrismStudioDataDir({}),
+        path.resolve(decoyDefaultDir),
+        'Default path must preserve ANTIGRAVITY_EXECUTABLE_DATA_DIR when engine is omitted',
+      );
+      assert.equal(
+        resolvePrismStudioDataDir({ engine: { store: { dataDir: engineInheritDir } } }),
+        path.resolve(engineInheritDir),
+        'options.engine.store.dataDir must beat ANTIGRAVITY_EXECUTABLE_DATA_DIR',
+      );
+
+      process.env.AGY_PRISM_DATA_DIR = decoyDefaultDir;
+      delete process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+      assert.equal(
+        resolvePrismStudioDataDir({}),
+        path.resolve(decoyDefaultDir),
+        'Default path must preserve AGY_PRISM_DATA_DIR when engine is omitted',
+      );
+      assert.equal(
+        resolvePrismStudioDataDir({ engine: { store: { dataDir: engineInheritDir } } }),
+        path.resolve(engineInheritDir),
+        'options.engine.store.dataDir must beat AGY_PRISM_DATA_DIR',
+      );
+
+      // 3) Real createPrismStudioServer({ engine }) omitting options.dataDir (adoptExisting left default true)
+      engine1 = await createWallpaperPrismEngine({
+        dataDir: engineInheritDir,
+        pluginRoot: REPO_ROOT,
+        steamRoot: emptySteamDir,
+        includeDefaultPictures: false,
+        allowLegacyMigration: false,
+      });
+      assert.equal(engine1.store.dataDir, path.resolve(engineInheritDir));
+
+      srvInherit = await createPrismStudioServer({
+        engine: engine1,
+        token: 's212-inherit-tok',
+        startCdp: false,
+        inspectShortcuts: false,
+        autoCheckUpdates: false,
+        isProcessOrphan: () => false,
+      });
+      const inheritPort = srvInherit.port;
+      assert.equal(srvInherit.dataDir, path.resolve(engineInheritDir), 'Server dataDir did not inherit engine.store.dataDir');
+      assert.notEqual(srvInherit.dataDir, realDefaultDirSnapshot, 'Server dataDir must never resolve to host default dataDir');
+      assert.equal(srvInherit.server.listening, true, 'Inherited server should be listening');
+      assert.ok(Number.isInteger(inheritPort) && inheritPort > 0, 'Inherited server missing bound port');
+
+      const inheritInfoPath = path.join(engineInheritDir, 'server_info.json');
+      const inheritCanaryPath = path.join(engineInheritDir, 'canary.json');
+      const inheritRegistryPath = path.join(engineInheritDir, 'sidecar-registry.json');
+      assert.equal(fs.existsSync(inheritInfoPath), true, 'server_info.json missing in inherited engine dataDir');
+      assert.equal(fs.existsSync(inheritRegistryPath), true, 'sidecar-registry.json missing in inherited engine dataDir');
+      assert.equal(srvInherit.canary.canaryPath, inheritCanaryPath, 'canaryController did not bind to inherited engine dataDir');
+      srvInherit.canary.reset();
+      assert.equal(fs.existsSync(inheritCanaryPath), true, 'canary.json missing in inherited engine dataDir after canary.reset()');
+
+      const inheritInfo = JSON.parse(fs.readFileSync(inheritInfoPath, 'utf8'));
+      assert.equal(inheritInfo.pid, process.pid);
+      assert.equal(inheritInfo.port, inheritPort);
+      assert.equal(inheritInfo.instanceId, srvInherit.instanceId);
+      assert.equal(inheritInfo.token, 's212-inherit-tok');
+
+      const inheritCanary = JSON.parse(fs.readFileSync(inheritCanaryPath, 'utf8'));
+      assert.equal(inheritCanary.sidecarPid, process.pid);
+
+      const inheritRegistry = JSON.parse(fs.readFileSync(inheritRegistryPath, 'utf8'));
+      assert.ok(
+        Array.isArray(inheritRegistry.entries) &&
+          inheritRegistry.entries.some((e) => e.pid === process.pid && e.port === inheritPort),
+        'sidecar-registry.json in engine dataDir missing active server entry',
+      );
+
+      // Decoy default dataDir & live decoy Sidecar must remain 100% untouched!
+      assert.deepEqual(decoyHits, [], `takeoverExistingInstances leaked into decoy default dataDir: ${decoyHits.join(', ')}`);
+      assert.equal(fs.existsSync(decoyCanaryPath), false, 'canary.json leaked into decoy default dataDir!');
+      assert.equal(fs.readFileSync(decoyServerInfoPath, 'utf8'), decoyServerInfoRaw, 'decoy server_info.json was mutated!');
+      assert.equal(fs.readFileSync(decoyRegistryPath, 'utf8'), decoyRegistryRaw, 'decoy sidecar-registry.json was mutated!');
+
+      await srvInherit.close();
+      assert.equal(srvInherit.server.listening, false, 'Inherited server stayed listening after close()');
+      srvInherit = null;
+      assert.equal(fs.existsSync(inheritInfoPath), false, 'close() did not clean up server_info.json in inherited dataDir');
+      const inheritRegAfterClose = JSON.parse(fs.readFileSync(inheritRegistryPath, 'utf8'));
+      assert.equal(
+        (inheritRegAfterClose.entries || []).some((e) => e.pid === process.pid && e.port === inheritPort),
+        false,
+        'close() did not remove entry from sidecar-registry.json in inherited dataDir',
+      );
+      await assertPortReleased(inheritPort);
+
+      // 4) Whitespace-only options.dataDir still inherits options.engine.store.dataDir
+      engine2 = await createWallpaperPrismEngine({
+        dataDir: engineWsDir,
+        pluginRoot: REPO_ROOT,
+        steamRoot: emptySteamDir,
+        includeDefaultPictures: false,
+        allowLegacyMigration: false,
+      });
+      srvWs = await createPrismStudioServer({
+        dataDir: '   ',
+        engine: engine2,
+        token: 's212-ws-tok',
+        startCdp: false,
+        inspectShortcuts: false,
+        autoCheckUpdates: false,
+        isProcessOrphan: () => false,
+      });
+      const wsPort = srvWs.port;
+      assert.equal(srvWs.dataDir, path.resolve(engineWsDir), 'Whitespace options.dataDir should inherit engine.store.dataDir');
+      assert.equal(fs.existsSync(path.join(engineWsDir, 'server_info.json')), true);
+      assert.equal(fs.existsSync(path.join(engineWsDir, 'sidecar-registry.json')), true);
+      assert.deepEqual(decoyHits, [], 'Whitespace options.dataDir leaked into decoy default dataDir');
+      await srvWs.close();
+      assert.equal(srvWs.server.listening, false, 'Whitespace-inherited server stayed listening after close()');
+      srvWs = null;
+      await assertPortReleased(wsPort);
+
+      // 5) Explicit options.dataDir takes priority over options.engine.store.dataDir
+      engine3 = await createWallpaperPrismEngine({
+        dataDir: engineOverriddenDir,
+        pluginRoot: REPO_ROOT,
+        steamRoot: emptySteamDir,
+        includeDefaultPictures: false,
+        allowLegacyMigration: false,
+      });
+      srvExplicit = await createPrismStudioServer({
+        dataDir: explicitOverrideDir,
+        engine: engine3,
+        token: 's212-explicit-tok',
+        startCdp: false,
+        inspectShortcuts: false,
+        autoCheckUpdates: false,
+        isProcessOrphan: () => false,
+      });
+      const explicitPort = srvExplicit.port;
+      assert.equal(srvExplicit.dataDir, path.resolve(explicitOverrideDir), 'Explicit options.dataDir must override engine.store.dataDir');
+      assert.equal(fs.existsSync(path.join(explicitOverrideDir, 'server_info.json')), true, 'server_info.json missing in explicit override dataDir');
+      assert.equal(fs.existsSync(path.join(explicitOverrideDir, 'sidecar-registry.json')), true, 'sidecar-registry.json missing in explicit override dataDir');
+      assert.equal(srvExplicit.canary.canaryPath, path.join(explicitOverrideDir, 'canary.json'), 'canaryController did not bind to explicit override dataDir');
+      srvExplicit.canary.reset();
+      assert.equal(fs.existsSync(path.join(explicitOverrideDir, 'canary.json')), true, 'canary.json missing in explicit override dataDir after canary.reset()');
+      assert.equal(fs.existsSync(path.join(engineOverriddenDir, 'server_info.json')), false, 'server_info.json should not be written into overridden engine dataDir');
+      assert.equal(fs.existsSync(path.join(engineOverriddenDir, 'canary.json')), false, 'canary.json should not be written into overridden engine dataDir');
+      assert.equal(fs.existsSync(path.join(engineOverriddenDir, 'sidecar-registry.json')), false, 'sidecar-registry.json should not be written into overridden engine dataDir');
+      assert.deepEqual(decoyHits, [], 'Explicit options.dataDir leaked into decoy default dataDir');
+
+      await srvExplicit.close();
+      assert.equal(srvExplicit.server.listening, false, 'Explicit-override server stayed listening after close()');
+      srvExplicit = null;
+      assert.equal(fs.existsSync(path.join(explicitOverrideDir, 'server_info.json')), false, 'close() did not clean up server_info.json in explicit dataDir');
+      await assertPortReleased(explicitPort);
+
+      return `inherit(${path.basename(engineInheritDir)}) + ws-inherit + explicit-override + default-fallback + decoyHits=0 + port-release verified`;
+    } finally {
+      if (srvInherit) await srvInherit.close().catch(() => {});
+      if (srvWs) await srvWs.close().catch(() => {});
+      if (srvExplicit) await srvExplicit.close().catch(() => {});
+      if (engine1) await engine1.close().catch(() => {});
+      if (engine2) await engine2.close().catch(() => {});
+      if (engine3) await engine3.close().catch(() => {});
+      if (decoyChild && decoyChild.exitCode === null && !decoyChild.killed) {
+        try { decoyChild.kill(); } catch { /* ignore */ }
+      }
+      if (decoyServer.listening) {
+        await new Promise((r) => decoyServer.close(() => r())).catch(() => {});
+      }
+      if (prevAgyDataDir === undefined) delete process.env.AGY_PRISM_DATA_DIR;
+      else process.env.AGY_PRISM_DATA_DIR = prevAgyDataDir;
+      if (prevExecDataDir === undefined) delete process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+      else process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = prevExecDataDir;
+      try {
+        fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+      } catch {
+        /* ignore cleanup errors */
+      }
+    }
+  });
+
   // =========================================================================
   // SUITE 3: Studio v2.2 UI & Antigravity 2.35.1 Hub Headless Chrome E2E
   // =========================================================================
@@ -12304,26 +12626,40 @@ async function main() {
         assert.equal(stylesAudit.sbBwTopVar, '0px', `sidebar.borderStyle="none" expected 0px --prism-bw-sidebar-top, got ${stylesAudit.sbBwTopVar}`);
 
         // PR #20 Live & Static regression audit:
-        //   1) non-sidebar #v234-cust-sticky-bar keeps native paddingBottom and ::before top/bottom=0px
-        //   2) sidebar sticky capsule ::before has top=0px, bottom=3px without inflating auto-height host
-        //   3) sidebar sticky accordion keeps paddingBottom=0px and ::before top/bottom=0px
-        //   4) fixed 24px balanced slot keeps .group/section-header bottom <= ::before bottom (0px overflow)
+        //   1) non-sidebar #v234-cust-sticky-bar keeps low-specificity class paddingBottom (12px) and ::before top/bottom=0px
+        //   2) sidebar sticky capsule + balanced applies 3px host paddingBottom + ::before bottom=3px without inflating auto-height host or overflowing inner header
+        //   3) sidebar sticky Branch B (.sticky.bg-sidebar without data-sidebar-section-drop-id) hits 3px in capsule + balanced and stays 0px in native/exempt styles
+        //   4) fixed 24px slot (with py-0.5 + h-6 mock classes) stays 0px overflow in capsule + balanced and capsule + native
+        //   5) capsule + native and exempt styles (accordion / underline / tree) keep paddingBottom=0px and ::before top/bottom=0px
         const measureStickyGeometry = (page) =>
           page.evaluate(`(() => {
             const cust = document.getElementById('v234-cust-sticky-bar');
-            const prevCustPad = cust.style.padding;
-            cust.style.padding = '12px 16px';
-            const custCs = getComputedStyle(cust);
-            const custBefore = getComputedStyle(cust, '::before');
-
             const stickyProj = document.getElementById('hub-sidebar-sticky-projects');
-            const stickyProjCs = getComputedStyle(stickyProj);
-            const stickyProjBefore = getComputedStyle(stickyProj, '::before');
-            const stickyProjRect = stickyProj.getBoundingClientRect();
+            const stickyProjInner = document.getElementById('hub-sidebar-sticky-inner');
+            const mockStyle = document.createElement('style');
+            mockStyle.id = 'pr20-mock-tw-style';
+            mockStyle.textContent =
+              '.pr20-mock-py3-px4 { padding: 12px 16px; } ' +
+              '.pr20-mock-py05 { padding-top: 2px; padding-bottom: 2px; } ' +
+              '.pr20-mock-h6 { height: 24px; }';
+            let probe = null;
+            let branchBProbe = null;
+            try {
+              document.head.insertBefore(mockStyle, document.head.firstChild);
+              cust.classList.add('pr20-mock-py3-px4');
+              const custCs = getComputedStyle(cust);
+              const custBefore = getComputedStyle(cust, '::before');
 
-            // Inject a fixed 24px virtualized sidebar slot probe matching real Antigravity balanced rows
-            let probe = document.getElementById('pr20-fixed-24-probe');
-            if (!probe) {
+              const stickyProjCs = getComputedStyle(stickyProj);
+              const stickyProjBefore = getComputedStyle(stickyProj, '::before');
+              const stickyProjRect = stickyProj.getBoundingClientRect();
+              const stickyProjInnerRect = stickyProjInner.getBoundingClientRect();
+              const stickyProjBeforeBottomInset = parseFloat(stickyProjBefore.bottom) || 0;
+              const stickyProjBeforeBottomY = stickyProjRect.bottom - stickyProjBeforeBottomInset;
+              const stickyProjOverflowPx =
+                Math.round((stickyProjInnerRect.bottom - stickyProjBeforeBottomY) * 100) / 100;
+
+              // Inject a fixed 24px virtualized sidebar slot probe matching real Antigravity rows
               probe = document.createElement('div');
               probe.id = 'pr20-fixed-24-probe';
               probe.setAttribute('data-index', '99');
@@ -12332,62 +12668,147 @@ async function main() {
               probe.style.cssText = 'position:relative;height:24px;width:220px;';
               probe.innerHTML =
                 '<div data-testid="section-header" data-title="Idle">' +
-                '<div id="pr20-fixed-24-inner" class="group/section-header bg-sidebar" style="display:flex;align-items:center;justify-content:space-between;gap:4px;">' +
+                '<div id="pr20-fixed-24-inner" class="group/section-header bg-sidebar pr20-mock-py05 pr20-mock-h6" style="display:flex;align-items:center;justify-content:space-between;gap:4px;">' +
                 '<h2 class="mock-section-h2"><span>Idle</span></h2>' +
                 '<button type="button" class="mock-section-action-btn">+</button>' +
                 '</div></div>';
               stickyProj.parentElement.appendChild(probe);
-            }
-            const probeRect = probe.getBoundingClientRect();
-            const probeBefore = getComputedStyle(probe, '::before');
-            const inner = document.getElementById('pr20-fixed-24-inner');
-            const innerRect = inner.getBoundingClientRect();
-            const beforeBottomInset = parseFloat(probeBefore.bottom) || 0;
-            const beforeBottomY = probeRect.bottom - beforeBottomInset;
-            const overflowPx = Math.round((innerRect.bottom - beforeBottomY) * 100) / 100;
 
-            const result = {
-              custPadBottom: custCs.paddingBottom,
-              custBeforeTop: custBefore.top,
-              custBeforeBottom: custBefore.bottom,
-              stickyPadBottom: stickyProjCs.paddingBottom,
-              stickyHeight: Math.round(stickyProjRect.height * 100) / 100,
-              stickyBeforeTop: stickyProjBefore.top,
-              stickyBeforeBottom: stickyProjBefore.bottom,
-              fixedBeforeTop: probeBefore.top,
-              fixedBeforeBottom: probeBefore.bottom,
-              fixedOverflowPx: overflowPx,
-            };
-            probe.remove();
-            cust.style.padding = prevCustPad;
-            return result;
+              const probeCs = getComputedStyle(probe);
+              const probeRect = probe.getBoundingClientRect();
+              const probeBefore = getComputedStyle(probe, '::before');
+              const inner = document.getElementById('pr20-fixed-24-inner');
+              const innerRect = inner.getBoundingClientRect();
+              const beforeBottomInset = parseFloat(probeBefore.bottom) || 0;
+              const beforeBottomY = probeRect.bottom - beforeBottomInset;
+              const overflowPx = Math.round((innerRect.bottom - beforeBottomY) * 100) / 100;
+
+              // Inject a left-sidebar .sticky.bg-sidebar probe without data-sidebar-section-drop-id (covers sbStickySidebarB / SB_STICKY_SIDEBAR_B)
+              branchBProbe = document.createElement('div');
+              branchBProbe.id = 'pr20-sticky-branch-b-probe';
+              branchBProbe.className = 'sticky bg-sidebar';
+              branchBProbe.style.cssText = 'width:220px;';
+              branchBProbe.innerHTML =
+                '<div data-testid="section-header" data-title="StickyB">' +
+                '<div id="pr20-sticky-branch-b-inner" class="group/section-header bg-sidebar" style="display:flex;align-items:center;justify-content:space-between;gap:4px;">' +
+                '<h2 class="mock-section-h2"><span>StickyB</span></h2>' +
+                '</div></div>';
+              stickyProj.parentElement.appendChild(branchBProbe);
+
+              const branchBCs = getComputedStyle(branchBProbe);
+              const branchBRect = branchBProbe.getBoundingClientRect();
+              const branchBBefore = getComputedStyle(branchBProbe, '::before');
+              const branchBInner = document.getElementById('pr20-sticky-branch-b-inner');
+              const branchBInnerRect = branchBInner.getBoundingClientRect();
+              const branchBBeforeBottomInset = parseFloat(branchBBefore.bottom) || 0;
+              const branchBBeforeBottomY = branchBRect.bottom - branchBBeforeBottomInset;
+              const branchBOverflowPx =
+                Math.round((branchBInnerRect.bottom - branchBBeforeBottomY) * 100) / 100;
+
+              return {
+                custPadBottom: custCs.paddingBottom,
+                custBeforeTop: custBefore.top,
+                custBeforeBottom: custBefore.bottom,
+                stickyPadBottom: stickyProjCs.paddingBottom,
+                stickyHeight: Math.round(stickyProjRect.height * 100) / 100,
+                stickyBeforeTop: stickyProjBefore.top,
+                stickyBeforeBottom: stickyProjBefore.bottom,
+                stickyProjOverflowPx,
+                fixedPadBottom: probeCs.paddingBottom,
+                fixedBeforeTop: probeBefore.top,
+                fixedBeforeBottom: probeBefore.bottom,
+                fixedOverflowPx: overflowPx,
+                branchBPadBottom: branchBCs.paddingBottom,
+                branchBBeforeTop: branchBBefore.top,
+                branchBBeforeBottom: branchBBefore.bottom,
+                branchBOverflowPx,
+              };
+            } finally {
+              if (branchBProbe) branchBProbe.remove();
+              if (probe) probe.remove();
+              cust.classList.remove('pr20-mock-py3-px4');
+              mockStyle.remove();
+            }
           })()`);
 
-        const assertStickyParity = (label, capGeo, accGeo) => {
-          assert.equal(capGeo.custPadBottom, '12px', `${label} capsule: #v234-cust-sticky-bar paddingBottom crushed (${capGeo.custPadBottom})`);
-          assert.equal(capGeo.custBeforeTop, '0px', `${label} capsule: #v234-cust-sticky-bar::before top must stay 0px (got ${capGeo.custBeforeTop})`);
-          assert.equal(capGeo.custBeforeBottom, '0px', `${label} capsule: #v234-cust-sticky-bar::before bottom must stay 0px (got ${capGeo.custBeforeBottom})`);
-          assert.equal(capGeo.stickyBeforeTop, '0px', `${label} capsule: sidebar sticky::before top must be 0px (got ${capGeo.stickyBeforeTop})`);
-          assert.equal(capGeo.stickyBeforeBottom, '3px', `${label} capsule: sidebar sticky::before bottom must be 3px (got ${capGeo.stickyBeforeBottom})`);
-          assert.ok(capGeo.stickyHeight <= 24.5, `${label} capsule: auto-height sticky host inflated to ${capGeo.stickyHeight}px (expected <= 24px)`);
-          assert.equal(capGeo.fixedBeforeTop, '0px', `${label} capsule fixed 24px slot: ::before top must be 0px (got ${capGeo.fixedBeforeTop})`);
-          assert.equal(capGeo.fixedBeforeBottom, '3px', `${label} capsule fixed 24px slot: ::before bottom must be 3px (got ${capGeo.fixedBeforeBottom})`);
-          assert.ok(capGeo.fixedOverflowPx <= 0.5, `${label} capsule fixed 24px slot: .group/section-header overflowed ::before by ${capGeo.fixedOverflowPx}px`);
+        const assertStickyParity = (label, { capBal, capNat, accBal, undBal, treeBal }) => {
+          // 1) capsule + balanced: non-sidebar exempt, Branch A & Branch B get 3px gap with 0px inner overflow
+          assert.equal(capBal.custPadBottom, '12px', `${label} capsule+balanced: #v234-cust-sticky-bar paddingBottom crushed (${capBal.custPadBottom})`);
+          assert.equal(capBal.custBeforeTop, '0px', `${label} capsule+balanced: #v234-cust-sticky-bar::before top must stay 0px (got ${capBal.custBeforeTop})`);
+          assert.equal(capBal.custBeforeBottom, '0px', `${label} capsule+balanced: #v234-cust-sticky-bar::before bottom must stay 0px (got ${capBal.custBeforeBottom})`);
+          assert.equal(capBal.stickyPadBottom, '3px', `${label} capsule+balanced: sidebar sticky host paddingBottom must be 3px (got ${capBal.stickyPadBottom})`);
+          assert.equal(capBal.stickyBeforeTop, '0px', `${label} capsule+balanced: sidebar sticky::before top must be 0px (got ${capBal.stickyBeforeTop})`);
+          assert.equal(capBal.stickyBeforeBottom, '3px', `${label} capsule+balanced: sidebar sticky::before bottom must be 3px (got ${capBal.stickyBeforeBottom})`);
+          assert.ok(capBal.stickyHeight <= 24.5, `${label} capsule+balanced: auto-height sticky host inflated to ${capBal.stickyHeight}px (expected <= 24px)`);
+          assert.ok(capBal.stickyProjOverflowPx <= 0.5, `${label} capsule+balanced: auto-height inner header overflowed ::before by ${capBal.stickyProjOverflowPx}px`);
+          assert.equal(capBal.fixedPadBottom, '3px', `${label} capsule+balanced fixed 24px slot: paddingBottom must be 3px (got ${capBal.fixedPadBottom})`);
+          assert.equal(capBal.fixedBeforeTop, '0px', `${label} capsule+balanced fixed 24px slot: ::before top must be 0px (got ${capBal.fixedBeforeTop})`);
+          assert.equal(capBal.fixedBeforeBottom, '3px', `${label} capsule+balanced fixed 24px slot: ::before bottom must be 3px (got ${capBal.fixedBeforeBottom})`);
+          assert.ok(capBal.fixedOverflowPx <= 0.5, `${label} capsule+balanced fixed 24px slot: .group/section-header overflowed ::before by ${capBal.fixedOverflowPx}px`);
+          assert.equal(capBal.branchBPadBottom, '3px', `${label} capsule+balanced Branch B: .sticky.bg-sidebar paddingBottom must be 3px (got ${capBal.branchBPadBottom})`);
+          assert.equal(capBal.branchBBeforeTop, '0px', `${label} capsule+balanced Branch B: ::before top must be 0px (got ${capBal.branchBBeforeTop})`);
+          assert.equal(capBal.branchBBeforeBottom, '3px', `${label} capsule+balanced Branch B: ::before bottom must be 3px (got ${capBal.branchBBeforeBottom})`);
+          assert.ok(capBal.branchBOverflowPx <= 0.5, `${label} capsule+balanced Branch B: inner header overflowed ::before by ${capBal.branchBOverflowPx}px`);
 
-          assert.equal(accGeo.stickyPadBottom, '0px', `${label} accordion: sticky host paddingBottom must stay 0px (got ${accGeo.stickyPadBottom})`);
-          assert.equal(accGeo.stickyBeforeTop, '0px', `${label} accordion: sticky::before top must stay 0px (got ${accGeo.stickyBeforeTop})`);
-          assert.equal(accGeo.stickyBeforeBottom, '0px', `${label} accordion: sticky::before bottom must stay 0px (got ${accGeo.stickyBeforeBottom})`);
-          assert.ok(accGeo.stickyHeight <= 24.5, `${label} accordion: auto-height sticky host inflated to ${accGeo.stickyHeight}px (expected <= 24px)`);
+          // 2) capsule + native: 100% host-native geometry (0px gap, 0px overflow on fixed 24px slot, Branch B 0px)
+          assert.equal(capNat.custPadBottom, '12px', `${label} capsule+native: #v234-cust-sticky-bar paddingBottom crushed (${capNat.custPadBottom})`);
+          assert.equal(capNat.stickyPadBottom, '0px', `${label} capsule+native: sticky host paddingBottom must stay 0px (got ${capNat.stickyPadBottom})`);
+          assert.equal(capNat.stickyBeforeTop, '0px', `${label} capsule+native: sticky::before top must stay 0px (got ${capNat.stickyBeforeTop})`);
+          assert.equal(capNat.stickyBeforeBottom, '0px', `${label} capsule+native: sticky::before bottom must stay 0px (got ${capNat.stickyBeforeBottom})`);
+          assert.ok(capNat.stickyHeight <= 24.5, `${label} capsule+native: auto-height sticky host inflated to ${capNat.stickyHeight}px (expected <= 24px)`);
+          assert.ok(capNat.stickyProjOverflowPx <= 0.5, `${label} capsule+native: auto-height inner header overflowed ::before by ${capNat.stickyProjOverflowPx}px`);
+          assert.equal(capNat.fixedPadBottom, '0px', `${label} capsule+native fixed 24px slot: paddingBottom must stay 0px (got ${capNat.fixedPadBottom})`);
+          assert.equal(capNat.fixedBeforeTop, '0px', `${label} capsule+native fixed 24px slot: ::before top must stay 0px (got ${capNat.fixedBeforeTop})`);
+          assert.equal(capNat.fixedBeforeBottom, '0px', `${label} capsule+native fixed 24px slot: ::before bottom must stay 0px (got ${capNat.fixedBeforeBottom})`);
+          assert.ok(capNat.fixedOverflowPx <= 0.5, `${label} capsule+native fixed 24px slot: .group/section-header overflowed ::before by ${capNat.fixedOverflowPx}px`);
+          assert.equal(capNat.branchBPadBottom, '0px', `${label} capsule+native Branch B: .sticky.bg-sidebar paddingBottom must stay 0px (got ${capNat.branchBPadBottom})`);
+          assert.equal(capNat.branchBBeforeTop, '0px', `${label} capsule+native Branch B: ::before top must stay 0px (got ${capNat.branchBBeforeTop})`);
+          assert.equal(capNat.branchBBeforeBottom, '0px', `${label} capsule+native Branch B: ::before bottom must stay 0px (got ${capNat.branchBBeforeBottom})`);
+
+          // 3) exempt list styles (accordion / underline / tree) in balanced mode keep 0px gap on Branch A & Branch B
+          for (const [styleName, geo] of [
+            ['accordion', accBal],
+            ['underline', undBal],
+            ['tree', treeBal],
+          ]) {
+            assert.equal(geo.stickyPadBottom, '0px', `${label} ${styleName}: sticky host paddingBottom must stay 0px (got ${geo.stickyPadBottom})`);
+            assert.equal(geo.stickyBeforeTop, '0px', `${label} ${styleName}: sticky::before top must stay 0px (got ${geo.stickyBeforeTop})`);
+            assert.equal(geo.stickyBeforeBottom, '0px', `${label} ${styleName}: sticky::before bottom must stay 0px (got ${geo.stickyBeforeBottom})`);
+            assert.ok(geo.stickyHeight <= 24.5, `${label} ${styleName}: auto-height sticky host inflated to ${geo.stickyHeight}px (expected <= 24px)`);
+            assert.equal(geo.fixedPadBottom, '0px', `${label} ${styleName} fixed 24px slot: paddingBottom must stay 0px (got ${geo.fixedPadBottom})`);
+            assert.equal(geo.fixedBeforeTop, '0px', `${label} ${styleName} fixed 24px slot: ::before top must stay 0px (got ${geo.fixedBeforeTop})`);
+            assert.equal(geo.fixedBeforeBottom, '0px', `${label} ${styleName} fixed 24px slot: ::before bottom must stay 0px (got ${geo.fixedBeforeBottom})`);
+            assert.ok(geo.fixedOverflowPx <= 0.5, `${label} ${styleName} fixed 24px slot: .group/section-header overflowed ::before by ${geo.fixedOverflowPx}px`);
+            assert.equal(geo.branchBPadBottom, '0px', `${label} ${styleName} Branch B: .sticky.bg-sidebar paddingBottom must stay 0px (got ${geo.branchBPadBottom})`);
+            assert.equal(geo.branchBBeforeTop, '0px', `${label} ${styleName} Branch B: ::before top must stay 0px (got ${geo.branchBBeforeTop})`);
+            assert.equal(geo.branchBBeforeBottom, '0px', `${label} ${styleName} Branch B: ::before bottom must stay 0px (got ${geo.branchBBeforeBottom})`);
+          }
         };
 
         // Live check
-        await hubPage.evaluate(`window.__agyPrism.updateConfig({ sidebarTypographyMode: 'balanced', regions: { sidebar: { listStyle: 'capsule', borderStyle: 'full' } } })`);
-        await sleep(40);
-        const liveCapSticky = await measureStickyGeometry(hubPage);
-        await hubPage.evaluate(`window.__agyPrism.updateConfig({ sidebarTypographyMode: 'balanced', regions: { sidebar: { listStyle: 'accordion', borderStyle: 'full' } } })`);
-        await sleep(40);
-        const liveAccSticky = await measureStickyGeometry(hubPage);
-        assertStickyParity('Live', liveCapSticky, liveAccSticky);
+        const applyLiveSidebarStyle = async (listStyle, sidebarTypographyMode = 'balanced') => {
+          await hubPage.evaluate(
+            `window.__agyPrism.updateConfig({ sidebarTypographyMode: ${JSON.stringify(sidebarTypographyMode)}, regions: { sidebar: { listStyle: ${JSON.stringify(listStyle)}, borderStyle: 'full' } } })`,
+          );
+          await sleep(40);
+        };
+        await applyLiveSidebarStyle('capsule', 'balanced');
+        const liveCapBalSticky = await measureStickyGeometry(hubPage);
+        await applyLiveSidebarStyle('capsule', 'native');
+        const liveCapNatSticky = await measureStickyGeometry(hubPage);
+        await applyLiveSidebarStyle('accordion', 'balanced');
+        const liveAccBalSticky = await measureStickyGeometry(hubPage);
+        await applyLiveSidebarStyle('underline', 'balanced');
+        const liveUndBalSticky = await measureStickyGeometry(hubPage);
+        await applyLiveSidebarStyle('tree', 'balanced');
+        const liveTreeBalSticky = await measureStickyGeometry(hubPage);
+        assertStickyParity('Live', {
+          capBal: liveCapBalSticky,
+          capNat: liveCapNatSticky,
+          accBal: liveAccBalSticky,
+          undBal: liveUndBalSticky,
+          treeBal: liveTreeBalSticky,
+        });
 
         // Static CSS parity check
         const staticHubPage = await browser.openPage({
@@ -12396,9 +12817,9 @@ async function main() {
         });
         try {
           const baseSt = await studio.getState();
-          const applyStaticSidebarStyle = async (listStyle) => {
+          const applyStaticSidebarStyle = async (listStyle, sidebarTypographyMode = 'balanced') => {
             const payload = buildClientSkinPayload(
-              { ...baseSt.config, sidebarTypographyMode: 'balanced', regions: { ...(baseSt.config?.regions || {}), sidebar: { ...(baseSt.config?.regions?.sidebar || {}), listStyle, borderStyle: 'full' } } },
+              { ...baseSt.config, sidebarTypographyMode, regions: { ...(baseSt.config?.regions || {}), sidebar: { ...(baseSt.config?.regions?.sidebar || {}), listStyle, borderStyle: 'full' } } },
               auroraItem,
               baseSt.mediaOrigin,
               { skinEnabled: true },
@@ -12415,11 +12836,23 @@ async function main() {
             })()`);
             await sleep(40);
           };
-          await applyStaticSidebarStyle('capsule');
-          const staticCapSticky = await measureStickyGeometry(staticHubPage);
-          await applyStaticSidebarStyle('accordion');
-          const staticAccSticky = await measureStickyGeometry(staticHubPage);
-          assertStickyParity('Static', staticCapSticky, staticAccSticky);
+          await applyStaticSidebarStyle('capsule', 'balanced');
+          const staticCapBalSticky = await measureStickyGeometry(staticHubPage);
+          await applyStaticSidebarStyle('capsule', 'native');
+          const staticCapNatSticky = await measureStickyGeometry(staticHubPage);
+          await applyStaticSidebarStyle('accordion', 'balanced');
+          const staticAccBalSticky = await measureStickyGeometry(staticHubPage);
+          await applyStaticSidebarStyle('underline', 'balanced');
+          const staticUndBalSticky = await measureStickyGeometry(staticHubPage);
+          await applyStaticSidebarStyle('tree', 'balanced');
+          const staticTreeBalSticky = await measureStickyGeometry(staticHubPage);
+          assertStickyParity('Static', {
+            capBal: staticCapBalSticky,
+            capNat: staticCapNatSticky,
+            accBal: staticAccBalSticky,
+            undBal: staticUndBalSticky,
+            treeBal: staticTreeBalSticky,
+          });
           assert.deepEqual(staticHubPage.pageExceptions, []);
         } finally {
           await browser.closePage(staticHubPage);

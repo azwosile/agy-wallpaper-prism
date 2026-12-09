@@ -1761,8 +1761,8 @@ function buildStickySelectors(leftSbScope) {
   };
 }
 
-function buildSidebarStyleOverrideCss(sbListStyle, leftSbScope) {
-  const sticky = buildStickySelectors(leftSbScope);
+function buildSidebarStyleOverrideCss(sbListStyle, leftSbScope, stickySelectors = null) {
+  const sticky = stickySelectors || buildStickySelectors(leftSbScope);
   const sbStickySel = sticky.all();
   const sbStickyBeforeSel = sticky.all('::before');
   const sbProjSel = ':is(button[data-testid="project-header"], [data-project-card="true"])';
@@ -1937,8 +1937,15 @@ ${leftSbScope} :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"]) {
 }`;
   }
 
-  if (!sbListStyle || sbListStyle === 'capsule') {
-    return `
+  return '';
+}
+
+function buildSidebarTypographyCss(cfg, leftSbScope, sbListStyle = 'capsule', stickySelectors = null) {
+  if (cfg.sidebarTypographyMode === 'native') return '';
+  const sticky = stickySelectors || buildStickySelectors(leftSbScope);
+  const capsuleStickyGapCss =
+    !sbListStyle || sbListStyle === 'capsule'
+      ? `
 ${sticky.sidebar()} {
   padding-bottom: 3px !important;
   box-sizing: border-box !important;
@@ -1946,25 +1953,12 @@ ${sticky.sidebar()} {
 ${sticky.sidebar('::before')} {
   inset: 0 0 3px 0;
 }
-${sticky.sidebar(' .group\\/section-header')},
-${sticky.sidebar(' .nav-section-label')} {
-  margin-bottom: 0px !important;
-}`;
-  }
-
-  return '';
-}
-
-function buildSidebarTypographyCss(cfg, leftSbScope, sbListStyle = 'capsule') {
-  if (cfg.sidebarTypographyMode === 'native') return '';
-  const sticky = buildStickySelectors(leftSbScope);
-  const capsuleSectionHeaderCss =
-    !sbListStyle || sbListStyle === 'capsule'
-      ? `
 ${sticky.sidebar(' .group\\/section-header')} {
+  margin-bottom: 0px !important;
   padding-top: 1px !important;
   padding-bottom: 1px !important;
   min-height: 21px !important;
+  height: auto !important;
 }`
       : '';
   return `
@@ -1980,7 +1974,7 @@ ${leftSbScope} .group\\/section-header {
   padding-top: 2px !important;
   padding-bottom: 2px !important;
   min-height: 24px !important;
-}${capsuleSectionHeaderCss}
+}${capsuleStickyGapCss}
 ${leftSbScope} [data-testid="section-header"] :is(button, a):not(h2 button):not(h2 *) {
   width: 18px !important;
   height: 18px !important;
@@ -2270,8 +2264,8 @@ ${multiClusterChildSel}::before {
 }`;
 
   const sbStickySelectors = buildStickySelectors(leftSbScope);
-  const sbStyleCssBlock = buildSidebarStyleOverrideCss(regions.sidebar.listStyle, leftSbScope);
-  const sbTypoCssBlock = buildSidebarTypographyCss(cfg, leftSbScope, regions.sidebar.listStyle);
+  const sbStyleCssBlock = buildSidebarStyleOverrideCss(regions.sidebar.listStyle, leftSbScope, sbStickySelectors);
+  const sbTypoCssBlock = buildSidebarTypographyCss(cfg, leftSbScope, regions.sidebar.listStyle, sbStickySelectors);
   const regionTypoCssBlock = buildRegionTypographyCss(cfg, regions, {
     tbCarriers,
     rightPaneCarriers,

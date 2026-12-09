@@ -3602,6 +3602,8 @@
     var SB_STYLE_SEL = function (styleName) {
       return GW + '[' + SIDEBAR_STYLE_ATTR + '="' + styleName + '"]';
     };
+    var SB_CAPSULE_BALANCED_SEL =
+      GW + '[' + SIDEBAR_STYLE_ATTR + '="capsule"][' + SIDEBAR_TYPO_ATTR + '="balanced"]';
 
     out.push(
       sbHostList + ' {\n' +
@@ -3784,17 +3786,6 @@
 
     // #6 Pure-CSS Sidebar List Styles (capsule default, underline, accordion, tree) + #9 Balanced Typography
     out.push(
-      prefixSidebarSticky(SB_STYLE_SEL('capsule'), '') + ' {\n' +
-      '  padding-bottom: 3px !important;\n' +
-      '  box-sizing: border-box !important;\n' +
-      '}\n' +
-      prefixSidebarSticky(SB_STYLE_SEL('capsule'), '::before') + ' {\n' +
-      '  inset: 0 0 3px 0;\n' +
-      '}\n' +
-      prefixSidebarSticky(SB_STYLE_SEL('capsule'), ' .group\\/section-header') + ',\n' +
-      prefixSidebarSticky(SB_STYLE_SEL('capsule'), ' .nav-section-label') + ' {\n' +
-      '  margin-bottom: 0px !important;\n' +
-      '}\n' +
       prefixSticky(SB_STYLE_SEL('underline'), '') + ' {\n' +
       '  border-radius: 0px !important;\n' +
       '}\n' +
@@ -3967,13 +3958,19 @@
       '  padding-bottom: 2px !important;\n' +
       '  min-height: 24px !important;\n' +
       '}\n' +
-      prefixSidebarSticky(
-        GW + '[' + SIDEBAR_STYLE_ATTR + '="capsule"][' + SIDEBAR_TYPO_ATTR + '="balanced"]',
-        ' .group\\/section-header'
-      ) + ' {\n' +
+      prefixSidebarSticky(SB_CAPSULE_BALANCED_SEL, '') + ' {\n' +
+      '  padding-bottom: 3px !important;\n' +
+      '  box-sizing: border-box !important;\n' +
+      '}\n' +
+      prefixSidebarSticky(SB_CAPSULE_BALANCED_SEL, '::before') + ' {\n' +
+      '  inset: 0 0 3px 0;\n' +
+      '}\n' +
+      prefixSidebarSticky(SB_CAPSULE_BALANCED_SEL, ' .group\\/section-header') + ' {\n' +
+      '  margin-bottom: 0px !important;\n' +
       '  padding-top: 1px !important;\n' +
       '  padding-bottom: 1px !important;\n' +
       '  min-height: 21px !important;\n' +
+      '  height: auto !important;\n' +
       '}\n' +
       GW + '[' + SIDEBAR_TYPO_ATTR + '="balanced"] ' + LEFT_SB_SCOPE + ' :is(.agy-row-actions, .group\\/header > div.absolute) {\n' +
       '  gap: 2px !important;\n' +

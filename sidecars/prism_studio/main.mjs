@@ -754,14 +754,44 @@ async function takeoverExistingInstances(dataDir, { isProcessOrphan = null, log 
 }
 
 /**
+ * Extract the highest-priority caller-supplied dataDir without side effects:
+ *   1. Explicit `options.dataDir` (non-empty trimmed string)
+ *   2. Injected `options.engine.store.dataDir`, then `options.engine.dataDir`
+ *      (prevents test/diagnostic callers passing an isolated `engine` without `dataDir`
+ *      from falling back to the user's live `sidecar_data` and taking over the host Sidecar)
+ *   3. Empty string -> falls back to `resolveDefaultDataDir('')` unchanged.
+ */
+function extractRequestedDataDir(options = {}) {
+  const explicitDataDir =
+    typeof options?.dataDir === 'string'
+      ? options.dataDir.trim()
+      : options?.dataDir
+        ? String(options.dataDir).trim()
+        : '';
+  if (explicitDataDir) return explicitDataDir;
+  const engineStoreDataDir =
+    typeof options?.engine?.store?.dataDir === 'string' ? options.engine.store.dataDir.trim() : '';
+  if (engineStoreDataDir) return engineStoreDataDir;
+  const engineDataDir =
+    typeof options?.engine?.dataDir === 'string' ? options.engine.dataDir.trim() : '';
+  if (engineDataDir) return engineDataDir;
+  return '';
+}
+
+export function resolvePrismStudioDataDir(options = {}) {
+  return resolveDefaultDataDir(extractRequestedDataDir(options));
+}
+
+/**
  * Create and start the unified Prism Studio HTTP server + Engine + optional Passive CDP Bridge.
  */
 export async function createPrismStudioServer(options = {}) {
+  const requestedDataDir = extractRequestedDataDir(options);
   const hasExplicitDataDir = Boolean(
-    (options.dataDir && String(options.dataDir).trim())
+    requestedDataDir
     || (process.env.AGY_PRISM_DATA_DIR && process.env.AGY_PRISM_DATA_DIR.trim()),
   );
-  const dataDir = resolveDefaultDataDir(options.dataDir || '');
+  const dataDir = resolveDefaultDataDir(requestedDataDir);
   const sidecarExecDataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR
     ? resolve(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR)
     : dataDir;
@@ -3828,6 +3858,7 @@ export async function createPrismStudioServer(options = {}) {
     server,
     port: actualPort,
     origin,
+    dataDir,
     pluginOrigin: getPluginOrigin(),
     token: effectiveAuthToken,
     hostCapToken,
