@@ -1749,13 +1749,22 @@ function buildPolarityTokenVarsCss(cfg, tok, isLight) {
   ].join('\n');
 }
 
+function buildStickySelectors(leftSbScope) {
+  const sbStickyA = `${leftSbScope} :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card]))`;
+  const sbStickyGlobalB =
+    '.sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))';
+  const sbStickySidebarB = `${leftSbScope} .sticky.bg-sidebar:not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))`;
+  const joinWith = (list, sfx = '') => list.map((s) => `${s}${sfx}`).join(',\n');
+  return {
+    all: (sfx = '') => joinWith([sbStickyA, sbStickyGlobalB], sfx),
+    sidebar: (sfx = '') => joinWith([sbStickyA, sbStickySidebarB], sfx),
+  };
+}
+
 function buildSidebarStyleOverrideCss(sbListStyle, leftSbScope) {
-  const sbStickySel =
-    `${leftSbScope} :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card])),\n` +
-    `.sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))`;
-  const sbStickyBeforeSel =
-    `${leftSbScope} :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card]))::before,\n` +
-    `.sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))::before`;
+  const sticky = buildStickySelectors(leftSbScope);
+  const sbStickySel = sticky.all();
+  const sbStickyBeforeSel = sticky.all('::before');
   const sbProjSel = ':is(button[data-testid="project-header"], [data-project-card="true"])';
   const sbProjHoverBeforeSel =
     ':is(button[data-testid="project-header"]:is(:hover, :focus-visible), .group\\/header:hover button[data-testid="project-header"], [data-project-card="true"]:is(:hover, :focus-visible))::before';
@@ -1928,11 +1937,36 @@ ${leftSbScope} :is(.agy-sidebar-row, [data-testid="conversation-row-sidebar"]) {
 }`;
   }
 
+  if (!sbListStyle || sbListStyle === 'capsule') {
+    return `
+${sticky.sidebar()} {
+  padding-bottom: 3px !important;
+  box-sizing: border-box !important;
+}
+${sticky.sidebar('::before')} {
+  inset: 0 0 3px 0;
+}
+${sticky.sidebar(' .group\\/section-header')},
+${sticky.sidebar(' .nav-section-label')} {
+  margin-bottom: 0px !important;
+}`;
+  }
+
   return '';
 }
 
-function buildSidebarTypographyCss(cfg, leftSbScope) {
+function buildSidebarTypographyCss(cfg, leftSbScope, sbListStyle = 'capsule') {
   if (cfg.sidebarTypographyMode === 'native') return '';
+  const sticky = buildStickySelectors(leftSbScope);
+  const capsuleSectionHeaderCss =
+    !sbListStyle || sbListStyle === 'capsule'
+      ? `
+${sticky.sidebar(' .group\\/section-header')} {
+  padding-top: 1px !important;
+  padding-bottom: 1px !important;
+  min-height: 21px !important;
+}`
+      : '';
   return `
 ${leftSbScope} [data-testid="section-header"] h2 {
   font-size: var(--prism-sb-section-fs, 13px) !important;
@@ -1946,7 +1980,7 @@ ${leftSbScope} .group\\/section-header {
   padding-top: 2px !important;
   padding-bottom: 2px !important;
   min-height: 24px !important;
-}
+}${capsuleSectionHeaderCss}
 ${leftSbScope} [data-testid="section-header"] :is(button, a):not(h2 button):not(h2 *) {
   width: 18px !important;
   height: 18px !important;
@@ -2235,8 +2269,9 @@ ${multiClusterChildSel}::before {
   box-shadow: inset 0 1px 0 var(--prism-specular-topbar);
 }`;
 
+  const sbStickySelectors = buildStickySelectors(leftSbScope);
   const sbStyleCssBlock = buildSidebarStyleOverrideCss(regions.sidebar.listStyle, leftSbScope);
-  const sbTypoCssBlock = buildSidebarTypographyCss(cfg, leftSbScope);
+  const sbTypoCssBlock = buildSidebarTypographyCss(cfg, leftSbScope, regions.sidebar.listStyle);
   const regionTypoCssBlock = buildRegionTypographyCss(cfg, regions, {
     tbCarriers,
     rightPaneCarriers,
@@ -2500,16 +2535,14 @@ ${leftSbScope} [data-sidebar-section-drop-id]:has([data-testid="project-header"]
 ${leftSbScope} [data-sidebar-section-drop-id]:has([data-testid="project-header"], [data-project-card])::before {
   content: none !important;
 }
-${leftSbScope} :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card])),
-.sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card])) {
+${sbStickySelectors.all()} {
   isolation: isolate;
   background-color: transparent !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   border-radius: var(--prism-r-ctl) !important;
 }
-${leftSbScope} :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card]))::before,
-.sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))::before {
+${sbStickySelectors.all('::before')} {
   content: "";
   position: absolute;
   inset: 0;
