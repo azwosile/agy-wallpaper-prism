@@ -1750,10 +1750,12 @@ function buildPolarityTokenVarsCss(cfg, tok, isLight) {
 }
 
 function buildStickySelectors(leftSbScope) {
-  const sbStickyA = `${leftSbScope} :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card]))`;
-  const sbStickyGlobalB =
-    '.sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))';
-  const sbStickySidebarB = `${leftSbScope} .sticky.bg-sidebar:not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))`;
+  // Zero-specificity overlay/dialog descendant guard (Issue #22): reuses DIALOG_DESCENDANT_EXCLUDE
+  // without inflating specificity above capsule+balanced sticky.sidebar() or sidebar list-style overrides.
+  const stickyDialogExclude = `:where(${DIALOG_DESCENDANT_EXCLUDE}):not(:where([aria-modal="true"] *, [data-radix-dialog-content] *, [data-base-ui-portal] *, dialog *))`;
+  const sbStickyA = `${leftSbScope} :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card]))${stickyDialogExclude}`;
+  const sbStickyGlobalB = `.sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))${stickyDialogExclude}`;
+  const sbStickySidebarB = `${leftSbScope} .sticky.bg-sidebar:not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))${stickyDialogExclude}`;
   const joinWith = (list, sfx = '') => list.map((s) => `${s}${sfx}`).join(',\n');
   return {
     all: (sfx = '') => joinWith([sbStickyA, sbStickyGlobalB], sfx),

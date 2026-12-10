@@ -12644,6 +12644,27 @@ async function main() {
               '.pr20-mock-h6 { height: 24px; }';
             let probe = null;
             let branchBProbe = null;
+            const dialogBackdrop = document.getElementById('v234-settings-backdrop-probe');
+            const prevBackdropDisplay = dialogBackdrop ? dialogBackdrop.style.display : '';
+            const dialogTempNodes = [];
+            const measureDialogPair = (parent, cls) => {
+              const plain = document.createElement('div');
+              plain.className = cls;
+              plain.style.cssText = 'height:28px;width:160px;';
+              plain.textContent = 'plain';
+              const sticky = document.createElement('div');
+              sticky.className = 'sticky top-0 z-10 ' + cls;
+              sticky.style.cssText = 'height:28px;width:160px;';
+              sticky.textContent = 'sticky';
+              parent.appendChild(plain);
+              parent.appendChild(sticky);
+              dialogTempNodes.push(plain, sticky);
+              return {
+                plainBg: getComputedStyle(plain).backgroundColor,
+                stickyBg: getComputedStyle(sticky).backgroundColor,
+                stickyBeforeContent: getComputedStyle(sticky, '::before').content,
+              };
+            };
             try {
               document.head.insertBefore(mockStyle, document.head.firstChild);
               cust.classList.add('pr20-mock-py3-px4');
@@ -12705,6 +12726,53 @@ async function main() {
               const branchBOverflowPx =
                 Math.round((branchBInnerRect.bottom - branchBBeforeBottomY) * 100) / 100;
 
+              // Issue #22 regression probes: sticky headers inside Settings modal & standard dialog/portal containers
+              // must skip SB_STICKY_* ::before backdrop and inherit the exact background of sibling non-sticky nodes.
+              if (dialogBackdrop) dialogBackdrop.style.display = 'flex';
+              const settingsNav = document.querySelector('#v234-settings-inner-dark nav');
+              const dialogSticky = {
+                settingsModalSidebar: measureDialogPair(settingsNav, 'bg-sidebar'),
+                settingsModalBg: measureDialogPair(settingsNav, 'bg-background'),
+              };
+              const dialogContainers = [
+                ['settingsContainerSidebar', 'div', { class: 'settings-modal-container' }],
+                ['roleDialogSidebar', 'div', { role: 'dialog' }],
+                ['agyDialogSidebar', 'div', { class: 'agy-dialog' }],
+                ['ariaModalSidebar', 'div', { 'aria-modal': 'true' }],
+                ['radixDialogSidebar', 'div', { 'data-radix-dialog-content': '' }],
+                ['baseUiPortalSidebar', 'div', { 'data-base-ui-portal': '' }],
+                ['nativeDialogSidebar', 'dialog', { open: '' }],
+              ];
+              for (const [key, tag, attrs] of dialogContainers) {
+                const wrap = document.createElement(tag);
+                wrap.style.cssText = 'position:fixed;left:-9999px;top:0;width:220px;height:120px;';
+                for (const [attr, val] of Object.entries(attrs)) wrap.setAttribute(attr, val);
+                document.body.appendChild(wrap);
+                dialogTempNodes.push(wrap);
+                dialogSticky[key] = measureDialogPair(wrap, 'bg-sidebar');
+              }
+              const asideDialog = document.createElement('div');
+              asideDialog.className = 'settings-modal-container';
+              asideDialog.style.cssText = 'position:fixed;left:-9999px;top:0;width:220px;height:120px;';
+              const dialogAside = document.createElement('aside');
+              dialogAside.setAttribute('data-side-panel-body', 'true');
+              const dialogStickyA = document.createElement('div');
+              dialogStickyA.className = 'bg-sidebar';
+              dialogStickyA.setAttribute('data-sidebar-section-drop-id', 'issue22-dialog-drop-probe');
+              dialogStickyA.style.cssText = 'position:sticky;top:0;height:24px;';
+              const dialogStickyB = document.createElement('div');
+              dialogStickyB.className = 'sticky bg-sidebar';
+              dialogStickyB.style.cssText = 'height:24px;';
+              dialogAside.appendChild(dialogStickyA);
+              dialogAside.appendChild(dialogStickyB);
+              asideDialog.appendChild(dialogAside);
+              document.body.appendChild(asideDialog);
+              dialogTempNodes.push(asideDialog);
+              const dialogAsideSticky = {
+                branchABeforeContent: getComputedStyle(dialogStickyA, '::before').content,
+                branchBBeforeContent: getComputedStyle(dialogStickyB, '::before').content,
+              };
+
               return {
                 custPadBottom: custCs.paddingBottom,
                 custBeforeTop: custBefore.top,
@@ -12721,9 +12789,14 @@ async function main() {
                 branchBPadBottom: branchBCs.paddingBottom,
                 branchBBeforeTop: branchBBefore.top,
                 branchBBeforeBottom: branchBBefore.bottom,
+                branchBBeforeBg: branchBBefore.backgroundColor,
                 branchBOverflowPx,
+                dialogSticky,
+                dialogAsideSticky,
               };
             } finally {
+              for (const node of dialogTempNodes) node.remove();
+              if (dialogBackdrop) dialogBackdrop.style.display = prevBackdropDisplay;
               if (branchBProbe) branchBProbe.remove();
               if (probe) probe.remove();
               cust.classList.remove('pr20-mock-py3-px4');
@@ -12782,6 +12855,45 @@ async function main() {
             assert.equal(geo.branchBPadBottom, '0px', `${label} ${styleName} Branch B: .sticky.bg-sidebar paddingBottom must stay 0px (got ${geo.branchBPadBottom})`);
             assert.equal(geo.branchBBeforeTop, '0px', `${label} ${styleName} Branch B: ::before top must stay 0px (got ${geo.branchBBeforeTop})`);
             assert.equal(geo.branchBBeforeBottom, '0px', `${label} ${styleName} Branch B: ::before bottom must stay 0px (got ${geo.branchBBeforeBottom})`);
+            assert.equal(geo.branchBBeforeBg, 'rgba(0, 0, 0, 0)', `${label} ${styleName} Branch B: ::before background must stay cleared by list-style override (got ${geo.branchBBeforeBg})`);
+          }
+
+          // 4) Issue #22: dialog / modal / portal sticky descendants must never receive SB_STICKY_* ::before patch
+          assert.notEqual(capBal.branchBBeforeBg, 'rgba(0, 0, 0, 0)', `${label} capsule+balanced Branch B: ::before background unexpectedly transparent`);
+          for (const [modeName, geo] of [
+            ['capsule+balanced', capBal],
+            ['capsule+native', capNat],
+            ['accordion', accBal],
+            ['underline', undBal],
+            ['tree', treeBal],
+          ]) {
+            for (const [probeKey, sample] of Object.entries(geo.dialogSticky)) {
+              assert.equal(
+                sample.stickyBeforeContent,
+                'none',
+                `${label} ${modeName} ${probeKey}: sticky::before must be none inside dialog/portal (got ${sample.stickyBeforeContent})`,
+              );
+              assert.notEqual(
+                sample.stickyBg,
+                'rgba(0, 0, 0, 0)',
+                `${label} ${modeName} ${probeKey}: sticky background must not collapse to transparent`,
+              );
+              assert.equal(
+                sample.stickyBg,
+                sample.plainBg,
+                `${label} ${modeName} ${probeKey}: sticky background (${sample.stickyBg}) must match non-sticky sibling (${sample.plainBg})`,
+              );
+            }
+            assert.equal(
+              geo.dialogAsideSticky.branchABeforeContent,
+              'none',
+              `${label} ${modeName} settingsAsideBranchA: Branch A ::before must be none inside dialog (got ${geo.dialogAsideSticky.branchABeforeContent})`,
+            );
+            assert.equal(
+              geo.dialogAsideSticky.branchBBeforeContent,
+              'none',
+              `${label} ${modeName} settingsAsideBranchA: Branch B ::before must be none inside dialog (got ${geo.dialogAsideSticky.branchBBeforeContent})`,
+            );
           }
         };
 

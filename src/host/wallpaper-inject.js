@@ -3583,14 +3583,23 @@
     var sbBeforeList = GLASS_CARRIER_SIDEBARS.map(function (s) {
       return GW + ' ' + s + NOT_HOLE + '::before';
     }).join(',\n');
+    // Zero-specificity overlay/dialog descendant guard (Issue #22): reuses DIALOG_DESCENDANT_EXCLUDE
+    // without inflating specificity above capsule+balanced prefixSidebarSticky() or sidebar list-style overrides.
+    var STICKY_DIALOG_EXCLUDE =
+      ':where(' +
+      DIALOG_DESCENDANT_EXCLUDE +
+      '):not(:where([aria-modal="true"] *, [data-radix-dialog-content] *, [data-base-ui-portal] *, dialog *))';
     var SB_STICKY_A =
       LEFT_SB_SCOPE +
-      ' :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card]))';
+      ' :is([data-sidebar-section-drop-id], [data-index][style*="sticky"], [style*="position: sticky"], [style*="position:sticky"]):is(.bg-sidebar, :has([data-testid="section-header"])):not(:has([data-testid="project-header"])):not(:has([data-project-card]))' +
+      STICKY_DIALOG_EXCLUDE;
     var SB_STICKY_B =
-      '.sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))';
+      '.sticky:is(.bg-sidebar, .bg-background):not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))' +
+      STICKY_DIALOG_EXCLUDE;
     var SB_STICKY_SIDEBAR_B =
       LEFT_SB_SCOPE +
-      ' .sticky.bg-sidebar:not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))';
+      ' .sticky.bg-sidebar:not(.pointer-events-none):not(:has([data-testid="project-header"])):not(:has([data-project-card]))' +
+      STICKY_DIALOG_EXCLUDE;
     var prefixSticky = function (pfx, sfx) {
       sfx = sfx || '';
       return pfx + ' ' + SB_STICKY_A + sfx + ',\n' + pfx + ' ' + SB_STICKY_B + sfx;
