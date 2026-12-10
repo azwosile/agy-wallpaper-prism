@@ -6,6 +6,17 @@
 
 ## 简体中文更新日志
 
+### `v2.4.4` (2026-12-10) — 修复 Settings 等弹窗/浮层内粘性头部深色块（Issue `#22`）
+
+- **社区反馈致谢**：诚挚感谢 [`@a135309`](https://github.com/a135309) 反馈并精准定位 **Issue `#22`**。
+- **修复 Settings 等弹窗/浮层内粘性头部深色块（Issue `#22`，`src/host/wallpaper-inject.js`, `src/host/index.mjs`）**：
+  - **问题根因**：Settings 弹窗（`.settings-modal-container`）等弹窗/浮层内的 `.sticky.bg-sidebar` / `.sticky.bg-background`（如左上角「搜索设置」吸顶头）此前未挂接弹窗后代排除，导致被 `SB_STICKY_B`（Static `sbStickyGlobalB`）命中并绘制深色 `--prism-surface-sticky-sidebar` `::before` 伪元素色块。
+  - **零特异性双端统一守卫**：在 Live（`src/host/wallpaper-inject.js`）与 Static（`src/host/index.mjs`）以零特异性组合 `:where(${DIALOG_DESCENDANT_EXCLUDE}):not(:where([aria-modal="true"] *, [data-radix-dialog-content] *, [data-base-ui-portal] *, dialog *))` 复用既有 10 项 `DIALOG_DESCENDANT_EXCLUDE` 并补齐 4 类标准弹窗/门户选择器（合计覆盖 **14 类**弹窗/门户/浮层容器，`+(0, 0, 0)` 特异性增量），统一守卫 `SB_STICKY_A`（`sbStickyA`）、`SB_STICKY_B`（`sbStickyGlobalB`）与 `SB_STICKY_SIDEBAR_B`（`sbStickySidebarB`），一并避免弹窗内嵌套 `<aside data-side-panel-body>` 误命中。
+  - **保留主内容区与侧栏对齐**：未将 `SB_STICKY_B` 限死到 `LEFT_SB_SCOPE`，完整保留 `#v234-cust-sticky-bar` 等主内容区非弹窗吸顶栏的玻璃防透字 `::before` 背板；侧栏 4 套样式（`capsule` / `underline` / `accordion` / `tree`）及 `balanced` / `native` 保持 Live 与 Static 1:1 对齐；`buildHostMicroBootstrap` 保持 **`+0 B`** 增量（`<= 6,144 B`）。
+- **回归测试与版本同步（`test/verify-all.mjs`）**：
+  - 补强 `test/verify-all.mjs` 套件 **`S3-03`** Live & Static 回归断言，验证 Settings 弹窗与独立弹窗/门户粘性后代 `::before` `content === "none"` 且与同弹窗非粘性兄弟背景色一致（非透明），并覆盖 `accordion` / `underline` / `tree` 下 Branch B 覆写清除。
+  - 全仓版本锚点、文档与确定性纯 LF `sidecars/prism_studio/index.html` 同步升级至 `v2.4.4`。
+
 ### `v2.4.3` (2026-12-09) — Linux/macOS 跨平台 CDP 支持、4K60 MSE 关键帧安全驱逐、Scene/Web/Quick Prism/侧栏体验与 Sidecar 隔离加固
 
 - **社区贡献者致谢**：诚挚感谢 [`@SparkBubble`](https://github.com/SparkBubble)（PR `#17`）、[`@zmzwynzj`](https://github.com/zmzwynzj)（PR `#16`、`#21`）与 [`@hongfeng-nex`](https://github.com/hongfeng-nex)（PR `#18`、`#19`、`#20`）在本周期贡献的 6 项高质量 PR；以下变更已全部完成跨平台/无头 Chromium 深度加固并合入本版本。
@@ -111,6 +122,17 @@
 ---
 
 ## English Changelog
+
+### `v2.4.4` (2026-12-10) — Fix Dark Sticky-Header Patch Inside Settings & Dialog/Popover Overlays (Issue `#22`)
+
+- **Community Credits**: Special thanks to [`@a135309`](https://github.com/a135309) for reporting and accurately pinpointing **Issue `#22`**.
+- **Exclude Dialog & Popover Descendants from Sticky Header Backdrops (Issue `#22`, `src/host/wallpaper-inject.js`, `src/host/index.mjs`)**:
+  - **Root Cause**: `.sticky.bg-sidebar` and `.sticky.bg-background` elements inside dialogs and overlays such as the Settings modal (`.settings-modal-container`, e.g., the sticky "Search settings" header) previously lacked a dialog-descendant exclusion, causing `SB_STICKY_B` (Static `sbStickyGlobalB`) to paint a dark `--prism-surface-sticky-sidebar` `::before` pseudo-element backdrop over them.
+  - **Zero-Specificity Live & Static Guard**: Guarded `SB_STICKY_A` (`sbStickyA`), `SB_STICKY_B` (`sbStickyGlobalB`), and `SB_STICKY_SIDEBAR_B` (`sbStickySidebarB`) uniformly across Live (`src/host/wallpaper-inject.js`) and Static (`src/host/index.mjs`) using `:where(${DIALOG_DESCENDANT_EXCLUDE}):not(:where([aria-modal="true"] *, [data-radix-dialog-content] *, [data-base-ui-portal] *, dialog *))`, reusing the 10 existing `DIALOG_DESCENDANT_EXCLUDE` entries plus 4 standard modal/portal selectors (**14** dialog/portal/popover container classes total, `+(0, 0, 0)` specificity delta), and covering nested `<aside data-side-panel-body>` elements inside dialogs.
+  - **Main-Content & Sidebar Parity Preserved**: Keeps `SB_STICKY_B` active outside dialogs instead of confining it strictly to `LEFT_SB_SCOPE`, preserving the translucent anti-bleed `::before` backdrop on non-dialog main-content sticky bars such as `#v234-cust-sticky-bar`; maintains 1:1 Live/Static parity across all 4 sidebar styles (`capsule` / `underline` / `accordion` / `tree`) as well as `balanced` and `native` modes, with **`+0 B`** delta to `buildHostMicroBootstrap` (`<= 6,144 B`).
+- **Regression Coverage & Version Sync (`test/verify-all.mjs`)**:
+  - Expanded suite **`S3-03`** Live & Static regression assertions in `test/verify-all.mjs` to verify sticky descendants inside the Settings modal and standalone dialog/portal overlays resolve `::before` `content === "none"` and match their non-sticky sibling `backgroundColor` (non-transparent), plus Branch B override clearing under `accordion` / `underline` / `tree`.
+  - Synchronized all version anchors, documentation, and deterministic pure-LF `sidecars/prism_studio/index.html` to `v2.4.4`.
 
 ### `v2.4.3` (2026-12-09) — Linux/macOS CDP Support, Keyframe-Safe 4K60 MSE Eviction, Scene/Web/Quick Prism/Sidebar Polish & Sidecar Isolation Hardening
 
