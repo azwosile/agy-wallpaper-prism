@@ -6,6 +6,15 @@
 
 ## 简体中文更新日志
 
+### `v2.5.2` (2026-12-23) — 修复 NTFS Junction / 符号链接下 ESM 主入口误判（PR `#27`）
+
+- **社区贡献致谢**：诚挚感谢 [`@Mokuringo`](https://github.com/Mokuringo) 精准定位并贡献高质量 **PR `#27`**。
+- **ESM 主入口路径规范化（PR `#27`，`src/engine/is-main-entry.mjs`, `sidecars/prism_studio/main.mjs`, `scripts/build.mjs`, `scripts/install-local.mjs`, `scripts/pack-release.mjs`, `test/cdp-browser.mjs`）**：
+  - 修复当 `%USERPROFILE%\.gemini` 等祖先目录为 Windows NTFS Junction 或符号链接时，Node.js 的 `import.meta.url` 展开真实路径而 `resolve(process.argv[1])` 保留逻辑路径导致 `isMainEntry()` 误判为 `false`、Sidecar 未启动 HTTP 服务即退出（`exited prematurely before becoming ready`）的问题。
+  - 新增统一 `isMainEntry(importMetaUrl, argv1)`：优先保留零 I/O URL 快速比对，未命中时通过 `realpathSync.native`（带 `realpathSync` 回退）展开真实路径并在 Windows 下忽略大小写比对，全仓 5 处主入口判定全部收敛。
+- **回归测试与验证（`test/junction-symlink-regressions.mjs`, `test/verify-all.mjs`, `package.json`）**：
+  - 新增 `test/junction-symlink-regressions.mjs`（3 项回归测试，覆盖单元测试、祖先 Junction/Symlink 下真实拉起 Sidecar 验证 `/api/healthz` 200 与模块 `import` 惰性）并接入 `npm test` 与 `verify-all.mjs` 语法/SHA-256 校验清单。
+
 ### `v2.5.1` (2026-12-21) — Web 壁纸音频与实时属性稳定化（PR `#25`）、Scene `visible.user` 动态属性联动与历史缓存一键清理（Issue `#26`）
 
 - **社区贡献与反馈致谢**：诚挚感谢 [`@asekia`](https://github.com/asekia) 贡献高质量 **PR `#25`**，并感谢 [`@LoongPhoenix520`](https://github.com/LoongPhoenix520) 详细定位 **Issue `#26`** 及提出历史缓存清理建议。
@@ -147,6 +156,15 @@
 ---
 
 ## English Changelog
+
+### `v2.5.2` (2026-12-23) — Resolve NTFS Junctions & Symlinks in ESM Main-Entry Checks (PR `#27`)
+
+- **Community Credits**: Special thanks to [`@Mokuringo`](https://github.com/Mokuringo) for diagnosing and contributing **PR `#27`**.
+- **Canonical ESM Main-Entry Detection (PR `#27`, `src/engine/is-main-entry.mjs`, `sidecars/prism_studio/main.mjs`, `scripts/build.mjs`, `scripts/install-local.mjs`, `scripts/pack-release.mjs`, `test/cdp-browser.mjs`)**:
+  - Fixes Sidecar premature exit (`sidecar agy-wallpaper-prism/prism_studio exited prematurely before becoming ready`) when an ancestor directory such as `%USERPROFILE%\.gemini` is an NTFS Junction or symlink, where Node.js expands `import.meta.url` to the real path while `resolve(process.argv[1])` keeps the logical path.
+  - Introduces shared `isMainEntry(importMetaUrl, argv1)` with a zero-I/O URL fast path followed by `realpathSync.native` (with `realpathSync` fallback) and Windows case-insensitive comparison across all 5 ESM CLI/sidecar entrypoints.
+- **Regression Coverage (`test/junction-symlink-regressions.mjs`, `test/verify-all.mjs`, `package.json`)**:
+  - Adds `test/junction-symlink-regressions.mjs` (3 tests verifying direct/junction/symlink matching, live Sidecar `/api/healthz` HTTP 200 under an ancestor junction/symlink, and inertness when imported) and registers the new files in `npm test` and `verify-all.mjs`.
 
 ### `v2.5.1` (2026-12-21) — Web Wallpaper Audio & Live Properties Stabilization (PR `#25`), Scene `visible.user` Dynamic Properties & Historical Cache Prune (Issue `#26`)
 
