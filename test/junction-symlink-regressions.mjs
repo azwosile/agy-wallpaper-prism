@@ -96,7 +96,7 @@ await runTest('sidecars/prism_studio/main.mjs stays alive and serves HTTP 200 wh
         PORT: '0',
         ANTIGRAVITY_EXECUTABLE_DATA_DIR: dataDir,
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'ignore', 'pipe'],
     });
     proc.stderr.on('data', (chunk) => {
       stderr += String(chunk);

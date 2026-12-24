@@ -357,6 +357,7 @@ async function main() {
       'src/shared/i18n.mjs',
       'src/shared/semver.mjs',
       'src/engine/index.mjs',
+      'src/engine/is-main-entry.mjs',
       'src/engine/store.mjs',
       'src/engine/scanner.mjs',
       'src/engine/mp4-vfs.mjs',
@@ -388,6 +389,7 @@ async function main() {
       'test/verify-all.mjs',
       'test/web-wallpaper-regressions.mjs',
       'test/scene-user-props-regressions.mjs',
+      'test/junction-symlink-regressions.mjs',
     ];
     for (const rel of targets) {
       const full = path.join(REPO_ROOT, rel);
@@ -453,6 +455,7 @@ async function main() {
       'src/shared/i18n.mjs',
       'src/shared/semver.mjs',
       'src/engine/index.mjs',
+      'src/engine/is-main-entry.mjs',
       'src/engine/store.mjs',
       'src/engine/scanner.mjs',
       'src/engine/mp4-vfs.mjs',
